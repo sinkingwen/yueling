@@ -1,4 +1,4 @@
-﻿# 灵犀手机助手 —— 老师/同学一键启动（Windows）
+﻿# 悦龄助手 —— 老师/同学一键启动（Windows）
 # 只需要 Python 3.10+；前端已随仓库提供构建产物，不需要 Node/pnpm。
 $ErrorActionPreference = "Stop"
 
@@ -14,7 +14,7 @@ if (Test-Path $depsPath) {
 }
 
 Write-Host ""
-Write-Host "  灵犀手机助手 · 一键启动" -ForegroundColor Cyan
+Write-Host "  悦龄助手 · 一键启动" -ForegroundColor Cyan
 Write-Host ""
 
 # 1. 检查 Python

@@ -37,6 +37,8 @@ export function useSpeech(onFinal: (text: string) => void) {
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
   const [voiceOn, setVoiceOn] = useState(true);
+  const [rate, setRateState] = useState(0.98);
+  const [volume, setVolumeState] = useState(1);
   const [error, setError] = useState("");
   const voiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const interactedRef = useRef(false);
@@ -127,24 +129,38 @@ export function useSpeech(onFinal: (text: string) => void) {
     setListening(false);
   }, []);
 
+  const abort = useCallback(() => {
+    recognitionRef.current?.abort();
+    setListening(false);
+    setInterim("");
+  }, []);
+
+  const markInteraction = useCallback(() => { interactedRef.current = true; }, []);
+
   const speak = useCallback(
-    (text: string) => {
-      if (!voiceOn || !text || !interactedRef.current) return;
+    (text: string, options?: { force?: boolean }) => {
+      const force = options?.force === true;
+      if ((!voiceOn && !force) || !text || (!interactedRef.current && !force)) return;
       const synth = window.speechSynthesis;
       if (!synth) return;
+      if (force) interactedRef.current = true;
       synth.cancel();
       const u = new SpeechSynthesisUtterance(text.replace(/[•·]/g, "，").slice(0, 400));
       u.lang = "zh-CN";
-      u.rate = 0.98;
+      u.rate = rate;
+      u.volume = volume;
       u.pitch = 1;
       if (voiceRef.current) u.voice = voiceRef.current;
       synth.speak(u);
     },
-    [voiceOn]
+    [voiceOn, rate, volume]
   );
 
+  const setRate = useCallback((value: number) => setRateState(Math.max(0.5, Math.min(1.5, value))), []);
+  const setVolume = useCallback((value: number) => setVolumeState(Math.max(0, Math.min(1, value))), []);
+
   return {
-    supported, listening, interim, error, voiceOn, setVoiceOn,
-    start, stop, speak, setError,
+    supported, listening, interim, error, voiceOn, setVoiceOn, rate, setRate, volume, setVolume,
+    start, stop, abort, speak, markInteraction, setError,
   };
 }

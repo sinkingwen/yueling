@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
-from ..config import TZ
+from ..config import SESSION_TTL_HOURS, TZ
 from .. import store
 from ..nlu import lexicon, llm
 from ..nlu.parser import (
@@ -27,6 +27,7 @@ from ..nlu.parser import (
 )
 from ..nlu.timeparse import cn_number, parse_time, strip_time_expressions
 from ..tools import food as food_platform
+from ..tools import maps as map_tools
 from ..tools import platforms as platform_tools
 from ..tools import weather as weather_tool
 
@@ -36,7 +37,7 @@ CANCEL_WORDS = re.compile(r"^(取消|算了|不要了|不点了|不用了|退出
 CANCEL_CONTAINS = re.compile(r"(取消订单|取消操作|别下单|先不下单|不买了)")
 
 HELP_TEXT = (
-    "我是灵犀，一个能替你把事情办完的手机助手。你可以直接说：\n"
+    "我是悦龄，一个让手机操作更简单的适老智能生活助手。你可以直接说：\n"
     "• 点外卖：帮我点一份牛肉面，送到公司\n"
     "• 打电话：给妈妈打电话\n"
     "• 发短信：给妈妈发短信说我晚点到\n"
@@ -81,6 +82,7 @@ class Session:
     pending: dict[str, Any] | None = None
     context: dict[str, Any] = field(default_factory=dict)
     created: datetime = field(default_factory=lambda: datetime.now(TZ))
+    last_seen: datetime = field(default_factory=lambda: datetime.now(TZ))
 
     @property
     def stage(self) -> str:
@@ -95,6 +97,7 @@ class ChatEngine:
     # 会话
     # ------------------------------------------------------------------
     def new_session(self) -> Session:
+        self._prune_cache()
         sid = "s_" + uuid.uuid4().hex[:12]
         s = Session(sid)
         self._cache[sid] = s
@@ -102,7 +105,9 @@ class ChatEngine:
         return s
 
     def get_session(self, sid: str | None) -> Session:
+        self._prune_cache()
         if sid and sid in self._cache:
+            self._cache[sid].last_seen = datetime.now(TZ)
             return self._cache[sid]
         if sid:
             row = store.load_session(sid)
@@ -113,13 +118,20 @@ class ChatEngine:
         return self.new_session()
 
     def _persist(self, s: Session) -> None:
+        s.last_seen = datetime.now(TZ)
         store.save_session(s.id, s.pending, s.context)
+
+    def _prune_cache(self) -> None:
+        cutoff = datetime.now(TZ) - timedelta(hours=max(1, SESSION_TTL_HOURS))
+        expired = [sid for sid, session in self._cache.items() if session.last_seen < cutoff]
+        for sid in expired:
+            self._cache.pop(sid, None)
 
     def greeting(self, s: Session) -> dict[str, Any]:
         return {
             "session_id": s.id,
-            "reply": "你好，我是灵犀。直接说一句话，我来把事情办好。",
-            "speech": "你好，我是灵犀。直接说一句话，我来把事情办好。",
+            "reply": "你好，我是悦龄。让手机更简单，让生活更从容。直接告诉我你想做什么。",
+            "speech": "你好，我是悦龄。让手机更简单，让生活更从容。直接告诉我你想做什么。",
             "kind": "text",
             "cards": [],
             "card": None,
@@ -525,7 +537,7 @@ class ChatEngine:
                 u.confidence = max(u.confidence, 0.72)
                 u.trace.append(f"Open QA：由大模型回答（{answer['model']}，非实时）")
                 card = {
-                    "kind": "answer", "title": "灵犀回答", "text": answer["reply"],
+                    "kind": "answer", "title": "悦龄回答", "text": answer["reply"],
                     "model": answer["model"], "source": "模型知识回答（非实时）",
                     "query": self._last_user_text(s),
                 }
@@ -656,16 +668,14 @@ class ChatEngine:
                 "kind": "confirm_action", "action": "navigate", "title": "确认导航",
                 "fields": [{"label": "目的地", "value": dest}, {"label": "出行方式", "value": mode_name}],
                 "destination": dest,
-                "deep_link": f"https://uri.amap.com/search?keyword={quote(dest)}&callnative=1",
             }
         if u.intent == "ride":
             dest = u.slots.get("destination", "")
             return {
                 "kind": "confirm_action", "action": "ride", "title": "确认打车目的地",
                 "fields": [{"label": "目的地", "value": dest},
-                           {"label": "说明", "value": "将打开地图/打车 App，由你确认车型与支付"}],
+                           {"label": "说明", "value": "将在地图中打开目的地，由你选择是否打车"}],
                 "destination": dest,
-                "deep_link": f"https://uri.amap.com/search?keyword={quote(dest)}&callnative=1",
             }
         if u.intent == "emergency":
             return self._emergency_card()
@@ -746,18 +756,20 @@ class ChatEngine:
             t = slots["time"]
             due = datetime.fromisoformat(t["iso"])
             rem = store.create_reminder(slots["title"], due, t["human"], s.id)
+            s.context["last_reminder_id"] = rem["id"]
             store.log_task(s.id, intent, "reminder.create", {"title": slots["title"], "due": t["iso"]},
                            "auto", "done", {"reminder_id": rem["id"]})
             cards.append({"kind": "reminder", **rem})
-            return f"已设置提醒：{t['human']}，{slots['title']}。提醒保存在本机，可随时撤销。", cards, ["查看提醒", "取消这个提醒"]
+            return f"已保存提醒：{t['human']}，{slots['title']}。可以随时撤销。", cards, ["查看提醒", "取消这个提醒"]
 
         if intent == "alarm":
             t = slots["time"]
             due = datetime.fromisoformat(t["iso"])
             rem = store.create_reminder(f"{slots.get('label', '闹钟')}", due, t["human"], s.id, repeat_rule="once")
+            s.context["last_reminder_id"] = rem["id"]
             store.log_task(s.id, intent, "device.alarm", {"due": t["iso"]}, "auto", "done", {"reminder_id": rem["id"]})
             cards.append({"kind": "alarm", "minutes": 0, **rem})
-            return f"闹钟已设置：{t['human']}（{slots.get('label', '闹钟')}）。", cards, ["查看提醒"]
+            return f"已保存闹钟提醒：{t['human']}（{slots.get('label', '闹钟')}）。", cards, ["查看提醒"]
 
         if intent == "reminder_list":
             items = store.list_reminders()
@@ -769,7 +781,10 @@ class ChatEngine:
 
         if intent == "reminder_cancel":
             keyword = slots.get("target", "")
-            matches = store.find_reminders(keyword)
+            if keyword in ("这个", "这条", "这项", "刚才的", "刚刚的"):
+                matches = [reminder for reminder in store.list_reminders() if reminder["id"] == s.context.get("last_reminder_id")]
+            else:
+                matches = store.find_reminders(keyword)
             if not keyword:
                 cards.append({"kind": "reminder_list", "title": "要取消哪一条？", "items": store.list_reminders()})
                 return "要取消哪一条提醒？可以说完整的提醒内容。", cards, []
@@ -778,9 +793,10 @@ class ChatEngine:
             if len(matches) > 1:
                 cards.append({"kind": "reminder_list", "title": "匹配到多条提醒", "items": matches})
                 return f"找到 {len(matches)} 条相关提醒，请说得更具体一些。", cards, []
-            store.cancel_reminder(matches[0]["id"])
-            store.log_task(s.id, intent, "reminder.cancel", {"id": matches[0]["id"]}, "auto", "done", {})
-            return f"已取消提醒：{matches[0]['due_text']} {matches[0]['title']}。", [], ["查看提醒"]
+            reminder = matches[0]
+            store.cancel_reminder(reminder["id"])
+            store.log_task(s.id, intent, "reminder.cancel", {"id": reminder["id"]}, "auto", "done", {})
+            return f"已取消提醒：{reminder['due_text']} {reminder['title']}。", [{"kind": "reminder_cancelled", "id": reminder["id"]}], ["查看提醒"]
 
         if intent == "weather":
             city = slots.get("city", "北京")
@@ -797,19 +813,21 @@ class ChatEngine:
             return (f"{w['city']} · {w['date_label']}：{w['condition']}，{w['temp_low']}~{w['temp_high']}℃，"
                     f"{w['tip']}。（{w['source']}）", cards, ["明天天气", "设置出门提醒"])
 
-        if intent == "navigate":
+        if intent in ("navigate", "ride"):
             dest = slots.get("destination", "")
-            card = self._preview(u)
-            store.log_task(s.id, intent, "device.navigate", {"destination": dest}, "confirm", "ready", {})
-            cards.append(card)
-            return f"导航已准备好：{dest}。点击按钮打开地图应用，由你确认路线。", cards, ["打车去" + dest]
-
-        if intent == "ride":
-            dest = slots.get("destination", "")
-            card = self._preview(u)
-            store.log_task(s.id, intent, "device.ride", {"destination": dest}, "confirm", "ready", {})
-            cards.append(card)
-            return f"打车目的地：{dest}。点击按钮打开地图/打车应用，车型与支付由你确认。", cards, ["导航去" + dest]
+            mode = slots.get("mode", "driving")
+            mode_name = {"walking": "步行", "bicycling": "骑行", "transit": "公交", "driving": "驾车"}.get(mode, "")
+            title = "导航已准备好" if intent == "navigate" else "打车目的地已准备好"
+            hint = (f"请在地图中核对目的地并选择{mode_name}路线。" if intent == "navigate"
+                    else "请在地图中核对目的地；如需打车，由你选择车型和确认支付。")
+            cards.append({
+                "kind": "device_action", "action": intent, "title": title,
+                "name": dest, "destination": dest, "hint": hint,
+                **map_tools.handoff(dest, driving=intent == "navigate" and mode == "driving"),
+            })
+            store.log_task(s.id, intent, f"device.{intent}", {"destination": dest}, "confirm", "ready", {})
+            next_task = "打车去" if intent == "navigate" else "导航去"
+            return f"{title}：{dest}。点击地图按钮继续。", cards, [next_task + dest]
 
         if intent == "timer":
             minutes = slots.get("minutes") or 0
@@ -881,7 +899,7 @@ class ChatEngine:
             url = "https://www.bing.com/search?q=" + quote(q)
             ans = llm.answer(q, (s.context.get("history") or [])[:-1]) if llm.available() else None
             if ans:
-                cards.append({"kind": "answer", "title": "灵犀回答", "text": ans["reply"],
+                cards.append({"kind": "answer", "title": "悦龄回答", "text": ans["reply"],
                               "model": ans["model"], "source": "模型知识回答（非实时）",
                               "query": q, "url": url})
                 store.log_task(s.id, intent, "info.search", {"query": q}, "auto", "done", {"llm": True})

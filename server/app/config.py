@@ -36,7 +36,7 @@ DATA_DIR = Path(os.getenv("LINGXI_DATA_DIR", BASE_DIR / "data"))
 DB_PATH = Path(os.getenv("LINGXI_DB", DATA_DIR / "lingxi.db"))
 WEB_DIST = Path(os.getenv("LINGXI_WEB_DIST", ROOT_DIR / "web" / "dist"))
 
-APP_NAME = "灵犀手机助手"
+APP_NAME = "悦龄助手"
 APP_VERSION = "2.0.0"
 API_PREFIX = "/api"
 
@@ -58,5 +58,16 @@ ORDER_STEP_SECONDS = int(os.getenv("LINGXI_ORDER_STEP_SECONDS", "8"))
 # 留空 = 不启用鉴权（仅限本机）；公网部署必须设置强密码。
 DEMO_USER = os.getenv("DEMO_USER", "lingxi").strip() or "lingxi"
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "").strip()
+ADMIN_TOKEN = os.getenv("LINGXI_ADMIN_TOKEN", "").strip()
+
+# 同源部署不需要 CORS；下面的默认值只覆盖本地 Vite/静态站点调试。
+_cors_raw = os.getenv(
+    "LINGXI_CORS_ORIGINS",
+    "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://localhost:5173",
+)
+CORS_ORIGINS = [origin.strip() for origin in _cors_raw.split(",") if origin.strip()]
+
+# 0 表示本机演示不限制；公网环境建议设置为 60—180。
+RATE_LIMIT_PER_MINUTE = max(0, int(os.getenv("LINGXI_RATE_LIMIT_PER_MINUTE", "0")))
 
 SESSION_TTL_HOURS = int(os.getenv("LINGXI_SESSION_TTL_HOURS", "72"))

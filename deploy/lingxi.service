@@ -1,7 +1,7 @@
 # systemd 服务示例（Ubuntu，非 Docker）
 # 路径按实际部署目录修改；先创建 /opt/lingxi 并部署代码
 [Unit]
-Description=Lingxi Phone Assistant
+Description=Yueling Age-Friendly Assistant
 After=network.target
 
 [Service]

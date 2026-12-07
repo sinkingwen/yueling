@@ -1,0 +1,1 @@
+participant_id,age_band,modality,task_id,task_label,outcome,duration_seconds,error_count,prompt_count,voice_attempted,voice_first_try,parameter_check_required,parameter_repeated_correctly,unauthorized_external_action,ease_score,consent

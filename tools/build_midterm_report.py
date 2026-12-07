@@ -24,7 +24,7 @@ LABEL_FILL = "F4F8F5"
 
 META = [
     ("项目名称", "面向老年人居家照料的语音驱动智能服务助手系统"),
-    ("系统名称", "灵犀·会办事的手机助手"),
+    ("系统名称", "悦龄·适老智能生活助手"),
     ("项目编号", "（待填）"),
     ("项目负责人", "赵紫涵"),
     ("项目组成员", "丁婉淇、孙若晴"),
@@ -277,7 +277,7 @@ CONTENT = [
         "headers": ["类别", "成果", "状态"],
         "widths": [3.1, 9.4, 3.4],
         "rows": [
-            ["软件系统", "灵犀手机助手 v2.0：FastAPI 服务端 + 可安装 PWA + Expo 原生端", "可运行"],
+            ["软件系统", "悦龄助手 v2.0：FastAPI 服务端 + 可安装 PWA + Expo 原生端", "可运行"],
             ["意图引擎", "23 类意图；时间、联系人、地址解析；多轮对话与复合句", "已完成"],
             ["外卖沙箱", "7 家商户、27 个菜品；算价、确认、订单与配送状态机", "已完成"],
             ["测试", "56 项 pytest；20 项接口验收", "全部通过"],
@@ -588,7 +588,7 @@ def build_docx():
         elif kind == "pagebreak":
             doc.add_page_break()
 
-    doc.core_properties.title = "灵犀手机助手中期报告书"
+    doc.core_properties.title = "悦龄助手中期报告书"
     doc.core_properties.author = "赵紫涵、丁婉淇、孙若晴"
     doc.core_properties.subject = "大学生创新训练项目中期报告"
     doc.save(OUT_DOCX)
@@ -597,7 +597,7 @@ def build_docx():
 
 def build_md():
     lines = ["# 中期报告书", "", "**项目名称：**面向老年人居家照料的语音驱动智能服务助手系统", "",
-             "**系统名称：**灵犀·会办事的手机助手", ""]
+             "**系统名称：**悦龄·适老智能生活助手", ""]
     for label, value in META:
         if label in ("项目名称", "系统名称"):
             continue

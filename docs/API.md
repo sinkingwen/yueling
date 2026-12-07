@@ -23,7 +23,7 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
 ```json
 {
   "ok": true,
-  "app": "灵犀手机助手",
+  "app": "悦龄助手",
   "version": "2.0.0",
   "time": "2026-11-21T22:15:00+08:00",
   "llm": {
@@ -102,8 +102,8 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
 ```json
 {
   "session_id": "s_2f8a...",
-  "reply": "你好，我是灵犀。直接说一句话，我来把事情办好。",
-  "speech": "你好，我是灵犀。直接说一句话，我来把事情办好。",
+  "reply": "你好，我是悦龄。让手机更简单，让生活更从容。直接告诉我你想做什么。",
+  "speech": "你好，我是悦龄。让手机更简单，让生活更从容。直接告诉我你想做什么。",
   "kind": "text",
   "cards": [],
   "card": null,
@@ -157,7 +157,7 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
       "note": "",
       "eta_minutes": 28,
       "payment": "模拟支付（不扣款）",
-      "platform": "灵犀沙箱外卖"
+      "platform": "悦龄沙箱外卖"
     }
   ],
   "card": { "kind": "order_preview" },
@@ -210,11 +210,12 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
 |---|---|---|
 | `order_preview` | 外卖确认 | merchant, items, pricing, address, note, eta_minutes, payment |
 | `order` | 订单结果/详情 | id, order_no, merchant_name, items, pricing, address, status, status_label, timeline, eta_text |
-| `confirm_action` | 电话/短信/导航/打车确认 | action, title, fields[], phone?, body?, destination?, deep_link |
-| `device_action` | 执行结果 | action, title, name, phone?, body?, deep_link, hint |
+| `confirm_action` | 电话/短信/导航/打车确认 | action, title, fields[], phone?, body?, destination?, deep_link? |
+| `device_action` | 确认后的系统应用交接 | action, title, name, phone?, body?, deep_link, hint；出行包含 destination、app_links（android/ios）、web_url |
 | `reminder` | 提醒已创建 | id, title, due_at, due_text, status |
 | `alarm` | 闹钟 | id, title, due_at, due_text |
 | `reminder_list` | 提醒列表 | title, items[] |
+| `reminder_cancelled` | 对话中已取消提醒；客户端用该 ID 取消本机通知 | id |
 | `weather` | 天气 | city, date, date_label, condition, temp_low, temp_high, humidity, wind, precip_prob, tip, source, is_real |
 | `emergency` | 紧急入口 | title, warning, numbers[], contacts[] |
 | `policy` | 策略拦截 | title, message |
@@ -268,7 +269,7 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
 
 ### GET `/api/reminders`
 
-返回全部提醒（含已取消），按 `due_at` 排序。
+返回全部提醒（含已取消），按 `due_at` 排序。`active` 表示未取消，不代表还没到时间。到期状态由客户端结合 `due_at` 显示，不标记为已送达。
 
 ### POST `/api/reminders`
 
@@ -319,7 +320,70 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
 | GET | `/api/dashboard` | 订单/提醒/联系人/地址/审计/备忘聚合 |
 | POST | `/api/demo/reset` | 清空演示数据（保留联系人与地址） |
 
-## 10. 调用示例
+## 10. 语料评测
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/evaluation/seed` | 读取48条固定种子语料，仅用于防回归 |
+| POST | `/api/evaluation/run` | 在内存中计算意图、槽位、分组与混淆指标，不保存上传语料 |
+
+请求示例：
+
+```json
+{
+  "name": "第一轮独立测试",
+  "dataset_type": "independent",
+  "cases": [
+    {
+      "id": "ind_001",
+      "group": "通讯",
+      "text": "给妈妈打个电话",
+      "expected_intent": "call",
+      "expected_risk": "confirm",
+      "expected_missing": [],
+      "expected_slots": {"contact.name": "妈妈"}
+    }
+  ]
+}
+```
+
+`dataset_type` 可选 `independent`、`development`、`seed`。单次最多500条；响应包含意图准确率、宏平均F1、已标注槽位F1、分组指标、混淆项、逐条检查以及Markdown报告。
+
+## 11. 用户测试汇总
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/usability/analyze` | 在内存中校验并汇总匿名任务记录，不保存原始记录 |
+
+请求按“每名参与者 × 每项任务”记录一行。`participant_id` 只接受 `P01` 这类匿名编号；`outcome` 为 `independent`、`assisted` 或 `failed`；`modality` 为 `voice`、`touch` 或 `mixed`；未确认 `consent=true` 的记录会被拒绝。
+
+```json
+{
+  "name": "第一轮形成性测试",
+  "records": [{
+    "participant_id": "P01",
+    "age_band": "65-74",
+    "modality": "voice",
+    "task_id": "reminder",
+    "task_label": "创建吃药提醒",
+    "outcome": "independent",
+    "duration_seconds": 52,
+    "error_count": 0,
+    "prompt_count": 0,
+    "voice_attempted": true,
+    "voice_first_try": true,
+    "parameter_check_required": true,
+    "parameter_repeated_correctly": true,
+    "unauthorized_external_action": false,
+    "ease_score": 4,
+    "consent": true
+  }]
+}
+```
+
+响应包含参与人数、独立/含提示完成率、中位耗时、平均错误与提示次数、语音首次成功率、关键参数复述正确率、未授权对外动作次数、易用度、分任务和分输入方式指标，以及 Markdown 报告。少于5人的结果会附带小样本警告。
+
+## 12. 调用示例
 
 PowerShell：
 

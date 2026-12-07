@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Iterable
 
-from .config import DB_PATH, ORDER_STEP_SECONDS, TZ
+from .config import DB_PATH, ORDER_STEP_SECONDS, SESSION_TTL_HOURS, TZ
 
 # 订单状态机（演示用沙箱配送）
 ORDER_FLOW = [
@@ -96,6 +96,7 @@ def init_db(reset: bool = False) -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
         _seed(conn)
+    cleanup_expired_sessions()
 
 
 def _seed(conn: sqlite3.Connection) -> None:
@@ -130,6 +131,7 @@ def _seed(conn: sqlite3.Connection) -> None:
         "voice_reply": "true",
         "llm_mode": "auto",
         "big_font": "false",
+        "demo_mode": "false",
     }
     for key, value in defaults.items():
         conn.execute("INSERT OR IGNORE INTO preferences VALUES(?,?)", (key, value))
@@ -355,6 +357,14 @@ def load_session(sid: str) -> dict[str, Any] | None:
     if not row:
         return None
     d = dict(row)
+    try:
+        updated = datetime.fromisoformat(d["updated_at"])
+    except (TypeError, ValueError):
+        updated = now() - timedelta(hours=SESSION_TTL_HOURS + 1)
+    if updated < now() - timedelta(hours=max(1, SESSION_TTL_HOURS)):
+        with connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE id=?", (sid,))
+        return None
     d["pending"] = json.loads(d.pop("pending_json") or "null")
     d["context"] = json.loads(d.pop("context_json") or "{}")
     return d
@@ -369,13 +379,38 @@ def save_session(sid: str, pending: dict | None, context: dict) -> None:
         )
 
 
+def cleanup_expired_sessions(ttl_hours: int = SESSION_TTL_HOURS) -> int:
+    """清理过期会话，避免长期演示时数据库无限增长。"""
+    cutoff = iso(now() - timedelta(hours=max(1, ttl_hours)))
+    with connect() as conn:
+        return conn.execute("DELETE FROM sessions WHERE updated_at < ?", (cutoff,)).rowcount
+
+
+_SENSITIVE_AUDIT_KEYS = {"phone", "address", "body", "content", "contact", "contact_name"}
+
+
+def _redact_audit(value: Any, key: str = "") -> Any:
+    """审计记录保留动作证据，但不落手机号、地址和消息正文。"""
+    if key in _SENSITIVE_AUDIT_KEYS:
+        if key == "phone" and isinstance(value, str) and len(value) >= 4:
+            return "***" + value[-4:]
+        return "[已脱敏]"
+    if isinstance(value, dict):
+        return {k: _redact_audit(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_audit(item, key) for item in value]
+    return value
+
+
 def log_task(session_id: str, intent: str, tool: str, args: dict, risk: str, status: str, result: dict) -> str:
     tid = "t_" + uuid.uuid4().hex[:8]
+    safe_args = _redact_audit(args)
+    safe_result = _redact_audit(result)
     with connect() as conn:
         conn.execute(
             "INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?)",
-            (tid, session_id, intent, tool, json.dumps(args, ensure_ascii=False), risk, status,
-             json.dumps(result, ensure_ascii=False), iso()),
+            (tid, session_id, intent, tool, json.dumps(safe_args, ensure_ascii=False), risk, status,
+             json.dumps(safe_result, ensure_ascii=False), iso()),
         )
     return tid
 

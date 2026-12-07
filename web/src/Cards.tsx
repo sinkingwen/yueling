@@ -244,6 +244,17 @@ function ConfirmAction({ c, active, onAction }: { c: any; active: boolean; onAct
 
 function DeviceAction({ c, onToast }: { c: any; onToast: (s: string) => void }) {
   const Icon = KIND_ICON[c.action] || Sparkles;
+  const isMap = c.action === "navigate" || c.action === "ride";
+  const agent = navigator.userAgent;
+  const isHarmony = /HarmonyOS|OpenHarmony/i.test(agent);
+  const isAppleMobile = /iPhone|iPad|iPod/i.test(agent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  let mapAppLink: string | undefined;
+  if (isMap) {
+    if (isHarmony) mapAppLink = c.deep_link;
+    else if (isAppleMobile) mapAppLink = c.app_links?.ios;
+    else if (/Android/i.test(agent)) mapAppLink = c.app_links?.android;
+  }
   return (
     <div className="card device-card">
       <div className="confirm-title">
@@ -267,9 +278,15 @@ function DeviceAction({ c, onToast }: { c: any; onToast: (s: string) => void }) 
         </>
       )}
       {c.action === "music" && <div className="device-main"><div className="device-name">{c.query ? `搜索「${c.query}」` : "打开音乐应用"}</div></div>}
+      {isMap && <div className="device-main"><div className="device-name">{c.destination}</div></div>}
       {c.hint && <div className="device-hint">{c.hint}</div>}
       <ActionRow>
-        {c.deep_link ? (
+        {isMap ? (
+          <>
+            {mapAppLink && <LinkBtn href={mapAppLink}>{isHarmony ? "尝试打开高德地图" : "打开高德地图 App"}</LinkBtn>}
+            {(c.web_url || c.deep_link) && <LinkBtn href={c.web_url || c.deep_link}>打开网页版地图</LinkBtn>}
+          </>
+        ) : c.deep_link ? (
           <LinkBtn href={c.deep_link}>{c.action === "call" ? "打开拨号" : c.action === "sms" ? "打开短信" : "打开应用"}</LinkBtn>
         ) : null}
         {c.phone && (
@@ -281,6 +298,7 @@ function DeviceAction({ c, onToast }: { c: any; onToast: (s: string) => void }) 
           </Ghost>
         )}
       </ActionRow>
+      {mapAppLink && <div className="device-hint">如果没有跳转，请点「打开网页版地图」。</div>}
     </div>
   );
 }
@@ -292,7 +310,7 @@ function ReminderCard({ c, onDelete }: { c: any; onDelete: (id: string) => void 
       <div className="reminder-main">
         <div className="reminder-time">{c.due_text}</div>
         <div className="reminder-title">{c.title}</div>
-        <div className="reminder-meta">已保存到本机 · 可随时撤销</div>
+        <div className="reminder-meta">已保存 · 请保持悦龄页面打开</div>
       </div>
       <button type="button" className="icon-btn subtle" title="撤销提醒" onClick={() => onDelete(c.id)}>
         <Trash2 size={17} />
@@ -353,7 +371,7 @@ function AnswerCard({ c }: { c: any }) {
       <div className="answer-head">
         <span className="icon-bubble"><Sparkles size={18} /></span>
         <div>
-          <div className="answer-title">{c.title || "灵犀回答"}</div>
+          <div className="answer-title">{c.title || "悦龄回答"}</div>
           <div className="answer-meta">{c.source}{c.model ? ` · ${c.model}` : ""}</div>
         </div>
       </div>

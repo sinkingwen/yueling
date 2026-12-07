@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowRight, ArrowUp, Bell, Car, CheckCircle2, CloudSun, Languages, MapPin,
-  MessageSquareText, Mic, MicOff, PanelRight, Phone, RefreshCw, Search, ShieldCheck,
-  Sparkles, StickyNote, Utensils, Volume2, VolumeX, WifiOff, X,
+  ArrowRight, ArrowUp, Bell, CheckCircle2, CloudSun, Languages, MapPin,
+  MessageSquareText, Mic, MicOff, PanelRight, Phone, RefreshCw, Settings, ShieldCheck,
+  StickyNote, Utensils, Volume2, VolumeX, WifiOff, X,
 } from "lucide-react";
 import { api } from "./api";
 import { CardView } from "./Cards";
+import { CompanionPanel } from "./CompanionPanel";
+import { EvaluationPanel } from "./EvaluationPanel";
 import { Inspector } from "./Inspector";
 import { MobileNav, Sidebar } from "./Sidebar";
 import { OrdersPanel, RemindersPanel, ContactsPanel, SettingsPanel } from "./panels";
+import { useCompanionCare } from "./useCompanionCare";
+import { useReminders } from "./useReminders";
 import { useSpeech } from "./useSpeech";
 import type { ChatResponse, Health, Message, Pending, Preferences, Understanding } from "./types";
 
@@ -18,20 +22,27 @@ const uid = () =>
 const nowTime = () => new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 
 const EXAMPLES = [
-  { icon: Utensils, title: "点外卖", text: "帮我点一份牛肉面，送到公司", hint: "选店 · 算价 · 确认下单" },
-  { icon: Phone, title: "打电话", text: "给妈妈打个电话", hint: "解析联系人 · 复述号码" },
-  { icon: MessageSquareText, title: "发短信", text: "给妈妈发短信说我晚点到", hint: "收件人 + 正文一次说清" },
-  { icon: Bell, title: "设提醒", text: "明天下午三点提醒我开会", hint: "口语时间直接解析" },
-  { icon: Car, title: "打车", text: "打车去首都机场", hint: "跳转地图/打车 App" },
-  { icon: CloudSun, title: "查天气", text: "明天天气怎么样", hint: "带来源标记的天气卡" },
+  { icon: Phone, title: "联系家人", text: "给妈妈打个电话", hint: "拨号前会请您确认" },
+  { icon: Bell, title: "设置提醒", text: "明天下午三点提醒我吃药", hint: "到时间提醒您" },
+  { icon: CloudSun, title: "查询天气", text: "明天天气怎么样", hint: "查看气温和是否下雨" },
+  { icon: MapPin, title: "出行帮助", text: "导航去天津站", hint: "打开地图前先确认" },
+];
+
+const MORE_EXAMPLES = [
+  { icon: MessageSquareText, label: "发短信", text: "给妈妈发短信说我晚点到" },
+  { icon: Utensils, label: "点外卖", text: "帮我点一份牛肉面" },
+  { icon: StickyNote, label: "记一件事", text: "记一下明天带身份证" },
+  { icon: Languages, label: "翻译", text: "把谢谢翻译成英文" },
 ];
 
 const TITLES: Record<string, { title: string; sub: string }> = {
-  chat: { title: "今天想办什么？", sub: "说一句自然语言，剩下交给我。" },
-  orders: { title: "订单中心", sub: "沙箱外卖全链路，可追踪配送状态。" },
-  reminders: { title: "提醒与待办", sub: "语音创建，本机保存，随时撤销。" },
-  contacts: { title: "联系人与地址", sub: "让“妈妈”“公司”这类说法有明确指向。" },
-  settings: { title: "设置", sub: "偏好、服务状态与数据。" },
+  chat: { title: "今天需要什么帮助？", sub: "可以说话，也可以打字。" },
+  companion: { title: "陪我聊聊", sub: "选一位 AI 伙伴，聊聊今天，或听一小段故事。" },
+  orders: { title: "我的订单", sub: "查看已经确认的演示订单。" },
+  reminders: { title: "提醒", sub: "查看或取消已经设置的提醒。" },
+  contacts: { title: "联系人和常用地址", sub: "保存后，可以直接说“给妈妈打电话”或“送到家”。" },
+  evaluation: { title: "项目评测", sub: "核对意图表现，并汇总匿名用户测试记录。" },
+  settings: { title: "设置", sub: "调整字号、语音和使用方式。" },
 };
 
 type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
@@ -53,12 +64,16 @@ export default function App() {
   const [canInstall, setCanInstall] = useState(false);
   const [installEvent, setInstallEvent] = useState<InstallPrompt | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const reminderState = useReminders();
+  const companionCare = useCompanionCare();
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const deviceRef = useRef<Record<string, unknown>>({});
   const installRef = useRef<InstallPrompt | null>(null);
   const sendRef = useRef<(text: string) => void>(() => undefined);
+  const voiceReceiver = useRef<((text: string) => void) | null>(null);
+  const companionSettingsRef = useRef<HTMLDialogElement>(null);
 
   const toast = useCallback((text: string) => {
     const id = uid();
@@ -67,7 +82,31 @@ export default function App() {
   }, []);
 
   const { supported, listening, interim, error: voiceError, voiceOn, setVoiceOn,
-    start, stop, speak, setError: setVoiceError } = useSpeech((text) => sendRef.current(text));
+    rate: voiceRate, setRate: setVoiceRate, volume: voiceVolume, setVolume: setVoiceVolume,
+    start, stop, abort, speak, markInteraction, setError: setVoiceError } = useSpeech((text) => {
+      const receiver = voiceReceiver.current;
+      voiceReceiver.current = null;
+      receiver?.(text);
+    });
+
+  const startVoice = (receiver: (text: string) => void) => {
+    voiceReceiver.current = receiver;
+    window.speechSynthesis?.cancel();
+    start();
+  };
+
+  const cancelVoice = useCallback(() => {
+    voiceReceiver.current = null;
+    abort();
+  }, [abort]);
+
+  useEffect(() => {
+    setVoiceError("");
+    return () => {
+      cancelVoice();
+      if (tab === "companion") window.speechSynthesis?.cancel();
+    };
+  }, [tab, cancelVoice, setVoiceError]);
 
   const send = useCallback(async (raw?: string, sidOverride?: string) => {
     const text = (raw ?? input).trim();
@@ -113,7 +152,12 @@ export default function App() {
     setPending(res.pending);
     setUnderstanding(res.understanding);
     if (res.speech) speak(res.speech);
-    if ((res.cards || []).some((c) => ["order", "reminder", "alarm"].includes(c.kind))) {
+    const cards = res.cards || [];
+    if (cards.some((card) => ["reminder", "alarm", "reminder_cancelled"].includes(card.kind))) {
+      const cancelled = cards.flatMap((card) => card.kind === "reminder_cancelled" && typeof card.id === "string" ? [card.id] : []);
+      void reminderState.changed(cancelled);
+    }
+    if (cards.some((card) => ["order", "reminder", "alarm", "reminder_cancelled"].includes(card.kind))) {
       api.health().then(setHealth).catch(() => undefined);
     }
   };
@@ -140,6 +184,8 @@ export default function App() {
       setHealth(h);
       setPrefs(p);
       if (p.voice_reply === "false") setVoiceOn(false);
+      setVoiceRate(Number(p.voice_rate) || 0.98);
+      setVoiceVolume(Number(p.voice_volume) || 1);
       // 电量读取可能在某些浏览器里一直不 resolve，不能阻塞会话初始化
       deviceRef.current = { platform: navigator.platform, online: navigator.onLine };
       try {
@@ -170,7 +216,7 @@ export default function App() {
     } finally {
       setBooting(false);
     }
-  }, [send, setVoiceOn]);
+  }, [send, setVoiceOn, setVoiceRate, setVoiceVolume]);
 
   useEffect(() => {
     boot();
@@ -184,7 +230,14 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("big-font", prefs.big_font === "true");
-  }, [prefs.big_font]);
+    document.documentElement.classList.toggle("care-mode", prefs.care_mode === "true");
+    document.documentElement.classList.toggle("high-contrast", prefs.high_contrast === "true");
+    document.documentElement.classList.toggle("simple-mode", prefs.simple_mode === "true");
+  }, [prefs.big_font, prefs.care_mode, prefs.high_contrast, prefs.simple_mode]);
+
+  useEffect(() => {
+    if (prefs.simple_mode === "true" && ["orders", "contacts"].includes(tab)) setTab("chat");
+  }, [prefs.simple_mode, tab]);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -194,8 +247,12 @@ export default function App() {
       setCanInstall(true);
     };
     window.addEventListener("beforeinstallprompt", handler);
-    window.addEventListener("appinstalled", () => setCanInstall(false));
-    return () => window.removeEventListener("beforeinstallprompt", handler);
+    const installed = () => setCanInstall(false);
+    window.addEventListener("appinstalled", installed);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handler);
+      window.removeEventListener("appinstalled", installed);
+    };
   }, []);
 
   useEffect(() => {
@@ -240,8 +297,17 @@ export default function App() {
     api.health().then(setHealth).catch(() => undefined);
   };
 
+  const changeVoiceOn = useCallback((next: boolean) => {
+    const message = next ? "语音播报已开启" : "语音播报已关闭";
+    setVoiceOn(next);
+    toast(message);
+    // 状态确认由用户点击直接触发；关闭时也播完这一句，再停止后续自动播报。
+    speak(message, { force: true });
+  }, [setVoiceOn, speak, toast]);
+
   const resetDemo = async () => {
     await api.resetDemo();
+    void reminderState.changed(reminderState.reminders.map((reminder) => reminder.id));
     const s = await api.newSession();
     setSessionId(s.session_id);
     setMessages([]);
@@ -253,6 +319,7 @@ export default function App() {
   const deleteReminder = async (id: string) => {
     try {
       await api.deleteReminder(id);
+      void reminderState.changed([id]);
       toast("提醒已撤销");
       api.health().then(setHealth).catch(() => undefined);
     } catch (e) {
@@ -271,31 +338,65 @@ export default function App() {
   const hour = new Date().getHours();
   const hello = hour < 6 ? "夜深了" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
   const nickname = prefs.nickname || "朋友";
+  const simpleMode = prefs.simple_mode === "true";
+  const demoMode = prefs.demo_mode === "true";
+
+  useEffect(() => {
+    if (!demoMode) {
+      setShowInspector(false);
+      if (tab === "evaluation") setTab("chat");
+    }
+  }, [demoMode, tab]);
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${demoMode && tab === "chat" ? "demo-mode" : ""}`}>
       <Sidebar active={tab} onChange={setTab} health={health} canInstall={canInstall}
-        onInstall={install} onNew={newChat} />
+        onInstall={install} onNew={newChat} simpleMode={simpleMode} demoMode={demoMode} />
 
       <main className="main">
         <header className="topbar">
           <div className="topbar-title">
             <div className="topbar-eyebrow">{hello}，{nickname} · {new Date().toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })}</div>
-            <h1>{header.title}</h1>
+            {tab === "companion" && !booting ? (
+              <div className="companion-heading">
+                <h1>{header.title}</h1>
+                <button type="button" className="companion-settings-trigger" aria-haspopup="dialog"
+                  aria-controls="companion-settings" onClick={(event) => {
+                    const dialog = companionSettingsRef.current;
+                    if (!dialog || dialog.open) return;
+                    if (listening) cancelVoice();
+                    event.currentTarget.focus();
+                    dialog.showModal();
+                  }}><Settings size={17} aria-hidden="true" /> 陪伴设置</button>
+              </div>
+            ) : <h1>{header.title}</h1>}
             <p>{header.sub}</p>
           </div>
           <div className="topbar-actions">
-            <span className="sandbox-chip"><ShieldCheck size={13} /> 沙箱演示</span>
+            {demoMode && <span className="sandbox-chip"><ShieldCheck size={13} /> 答辩演示</span>}
             <button type="button" className={`icon-btn ${voiceOn ? "on" : ""}`} title={voiceOn ? "关闭语音播报" : "开启语音播报"}
-              onClick={() => { setVoiceOn(!voiceOn); toast(voiceOn ? "语音播报已关闭" : "语音播报已开启"); speak("语音播报已开启"); }}>
+              aria-label={voiceOn ? "关闭语音播报" : "开启语音播报"} aria-pressed={voiceOn}
+              onClick={() => changeVoiceOn(!voiceOn)}>
               {voiceOn ? <Volume2 size={18} /> : <VolumeX size={18} />}
             </button>
-            <button type="button" className="icon-btn inspector-toggle" title="查看意图理解"
+            {demoMode && <button type="button" className={`icon-btn inspector-toggle ${simpleMode ? "simple-hidden" : ""}`} title="查看意图理解"
               onClick={() => setShowInspector(true)}>
               <PanelRight size={18} />
-            </button>
+            </button>}
           </div>
         </header>
+
+        {reminderState.alerts.length > 0 && (
+          <div className="due-reminders">
+            {reminderState.alerts.map((reminder) => (
+              <div className="offline-banner due-reminder" role="alert" key={reminder.id}>
+                <Bell size={20} aria-hidden="true" />
+                <span>时间到了：{reminder.title}</span>
+                <button type="button" className="btn btn-ghost" onClick={() => reminderState.dismiss(reminder.id)}>知道了</button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {offline && (
           <div className="offline-banner">
@@ -305,22 +406,34 @@ export default function App() {
           </div>
         )}
 
+        {companionCare.due && <div className="companion-greeting">
+          <span role="status"><strong>悦龄的每日问候</strong> · 您好，今天过得怎么样？</span>
+          <div>
+            <button type="button" onClick={() => { companionCare.dismiss(); setTab("companion"); }}>去聊聊</button>
+            <button type="button" onClick={companionCare.dismiss}>关闭本次问候</button>
+          </div>
+        </div>}
+
         {booting ? (
           <div className="boot-screen">
-            <span className="boot-orb"><Sparkles size={26} /></span>
-            <div>正在唤醒灵犀…</div>
-            <small>加载意图引擎与本地数据</small>
+            <span className="boot-orb">悦</span>
+            <div>正在打开悦龄…</div>
+            <small>正在连接服务</small>
           </div>
+        ) : tab === "companion" ? (
+          <CompanionPanel care={companionCare} modelReady={health?.llm?.active === true} settingsRef={companionSettingsRef}
+            onAssistant={() => setTab("chat")}
+            voice={{ supported, listening, interim, error: voiceError, start: startVoice, stop, cancel: cancelVoice,
+              speak, markInteraction }} />
         ) : tab === "chat" ? (
           <div className="chat-layout">
             <div className="chat-scroll" ref={scrollRef}>
               {!hasUser && (
                 <section className="hero">
-                  <div className="hero-eyebrow"><Sparkles size={14} /> SMART PHONE AGENT</div>
-                  <h2>一句话，<span className="grad-text">把事办成。</span></h2>
+                  <div className="hero-eyebrow">常用帮助</div>
+                  <h2>您想做什么？</h2>
                   <p className="hero-sub">
-                    不只是聊天。点外卖、打电话、发短信、设提醒、打车导航、记笔记、翻译——
-                    说一句，我先理解，再帮你执行。
+                    可以直接说，也可以从下面选择。打电话、发短信和下单前，我会先请您确认。
                   </p>
                   <div className="example-grid">
                     {EXAMPLES.map(({ icon: Icon, title, text, hint }) => (
@@ -335,16 +448,18 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <div className="capability-row">
-                    <span><StickyNote size={13} /> 记笔记</span>
-                    <span><Languages size={13} /> 翻译</span>
-                    <span><MapPin size={13} /> 导航</span>
-                    <span><Search size={13} /> 搜索</span>
-                    <span><Bell size={13} /> 闹钟/倒计时</span>
-                    <span><CheckCircle2 size={13} /> 打开应用</span>
-                  </div>
+                  <details className="more-tools">
+                    <summary>更多功能</summary>
+                    <div className="more-tools-grid">
+                      {MORE_EXAMPLES.map(({ icon: Icon, label, text }) => (
+                        <button type="button" key={label} onClick={() => send(text)}>
+                          <Icon size={16} /> {label}
+                        </button>
+                      ))}
+                    </div>
+                  </details>
                   <div className="hero-note">
-                    <ShieldCheck size={13} /> 对外发送与花钱的操作都会先给你看清单；外卖为沙箱订单，支付不扣款。
+                    <ShieldCheck size={14} /> 您可以随时取消。演示订单不会扣款。
                   </div>
                 </section>
               )}
@@ -353,7 +468,7 @@ export default function App() {
                 const isLast = i === arr.length - 1 && m.id === latestAssistant?.id;
                 return (
                   <div className={`msg-row ${m.role}`} key={m.id}>
-                    {m.role === "assistant" && <span className="avatar assistant"><Sparkles size={16} /></span>}
+                    {m.role === "assistant" && <span className="avatar assistant">悦</span>}
                     <div className="msg-content">
                       <div className={`bubble ${m.role}`}>
                         <div className="bubble-text">{m.text}</div>
@@ -389,7 +504,7 @@ export default function App() {
 
               {loading && (
                 <div className="msg-row assistant">
-                  <span className="avatar assistant"><Sparkles size={16} /></span>
+                  <span className="avatar assistant">悦</span>
                   <div className="bubble assistant typing"><span /><span /><span /></div>
                 </div>
               )}
@@ -420,7 +535,7 @@ export default function App() {
                     }
                   }}
                   rows={1}
-                  placeholder={listening ? "正在聆听，请说…" : "说一句话，例如：帮我点一份牛肉面"}
+                  placeholder={listening ? "正在聆听，请说…" : "说一句话，例如：明天下午三点提醒我吃药"}
                   disabled={listening}
                 />
                 <div className="composer-actions">
@@ -431,7 +546,7 @@ export default function App() {
                         toast("当前浏览器不支持语音识别，请使用文字输入（Chrome / Edge 手机版支持）。");
                         return;
                       }
-                      listening ? stop() : start();
+                      listening ? stop() : startVoice((text) => sendRef.current(text));
                     }}>
                     {listening ? <MicOff size={19} /> : <Mic size={19} />}
                     {listening && <span className="mic-ring" />}
@@ -451,19 +566,21 @@ export default function App() {
         ) : (
           <div className="panel-scroll">
             {tab === "orders" && <OrdersPanel onSend={sendFromPanel} onToast={toast} />}
-            {tab === "reminders" && <RemindersPanel onSend={sendFromPanel} onToast={toast} />}
+            {tab === "reminders" && <RemindersPanel state={reminderState} onDelete={deleteReminder} onSend={sendFromPanel} onToast={toast} />}
             {tab === "contacts" && <ContactsPanel onToast={toast} />}
+            {tab === "evaluation" && demoMode && <EvaluationPanel onToast={toast} />}
             {tab === "settings" && (
-              <SettingsPanel health={health} prefs={prefs} voiceOn={voiceOn} onVoiceOn={setVoiceOn}
+              <SettingsPanel health={health} prefs={prefs} voiceOn={voiceOn} onVoiceOn={changeVoiceOn}
+                voiceRate={voiceRate} onVoiceRate={setVoiceRate} voiceVolume={voiceVolume} onVoiceVolume={setVoiceVolume}
                 onSave={savePrefs} onInstall={install} canInstall={canInstall} onReset={resetDemo} onToast={toast} />
             )}
           </div>
         )}
       </main>
 
-      <Inspector understanding={understanding} pending={pending} health={health} />
+      {demoMode && tab === "chat" && !simpleMode && <Inspector understanding={understanding} pending={pending} health={health} />}
 
-      {showInspector && (
+      {showInspector && demoMode && tab === "chat" && !simpleMode && (
         <div className="drawer-overlay" onClick={() => setShowInspector(false)}>
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
             <button type="button" className="drawer-close" onClick={() => setShowInspector(false)}><X size={18} /></button>
@@ -472,7 +589,7 @@ export default function App() {
         </div>
       )}
 
-      <MobileNav active={tab} onChange={setTab} />
+      <MobileNav active={tab} onChange={setTab} simpleMode={simpleMode} demoMode={demoMode} />
 
       <div className="toast-stack">
         {toasts.map((t) => (

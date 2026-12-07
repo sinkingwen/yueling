@@ -1,5 +1,5 @@
-/* 灵犀 PWA Service Worker：应用壳离线可用，接口始终走网络。 */
-const CACHE = "lingxi-shell-v3";
+/* 悦龄 PWA Service Worker：应用壳离线可用，接口始终走网络。 */
+const CACHE = "lingxi-shell-v11";
 const SHELL = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {

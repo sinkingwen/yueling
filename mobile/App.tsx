@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator, Alert, KeyboardAvoidingView, Linking, Platform, RefreshControl,
+  ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Linking, Platform, RefreshControl,
   SafeAreaView, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -12,6 +12,7 @@ import {
   ExpoSpeechRecognitionModule, useSpeechRecognitionEvent,
 } from "expo-speech-recognition";
 import { Api } from "./api";
+import { cancelReminderNotifications, syncReminderNotifications } from "./reminderNotifications";
 import type { Card, ChatResponse, Health, Order, Pending, Reminder, Understanding } from "./types";
 
 Notifications.setNotificationHandler({
@@ -43,10 +44,10 @@ const uid = () => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const money = (n: number) => `¥${Number(n || 0).toFixed(2).replace(/\.00$/, "")}`;
 
 const EXAMPLES = [
-  "帮我点一份牛肉面，送到公司",
-  "给妈妈发短信说我晚点到",
-  "明天下午三点提醒我开会",
-  "打车去首都机场",
+  "给妈妈打个电话",
+  "明天下午三点提醒我吃药",
+  "明天天气怎么样",
+  "导航去天津站",
 ];
 
 export default function App() {
@@ -64,13 +65,20 @@ export default function App() {
   const [tab, setTab] = useState<"chat" | "orders" | "reminders" | "me">("chat");
   const [orders, setOrders] = useState<Order[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [reminderStatus, setReminderStatus] = useState<"checking" | "enabled" | "permission" | "settings" | "error">("checking");
   const [recording, setRecording] = useState(false);
   const [interim, setInterim] = useState("");
   const [voiceOn, setVoiceOn] = useState(true);
   const [font, setFont] = useState(18);
+  const [voiceRate, setVoiceRate] = useState(0.95);
+  const [voiceVolume, setVoiceVolume] = useState(1);
+  const [careMode, setCareMode] = useState(false);
+  const [highContrast, setHighContrast] = useState(false);
+  const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
   const [busy, setBusy] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   const apiRef = useRef<Api | null>(null);
+  const reminderQueue = useRef(Promise.resolve());
 
   const toast = (title: string, message?: string) =>
     Alert.alert(title, message, [{ text: "知道了" }]);
@@ -78,8 +86,52 @@ export default function App() {
   const speak = useCallback((content: string) => {
     if (!voiceOn || !content) return;
     Speech.stop();
-    Speech.speak(content.replace(/[•·]/g, "，").slice(0, 400), { language: "zh-CN", rate: 0.95 });
-  }, [voiceOn]);
+    Speech.speak(content.replace(/[•·]/g, "，").slice(0, 400), {
+      language: "zh-CN", rate: voiceRate, volume: voiceVolume,
+    });
+  }, [voiceOn, voiceRate, voiceVolume]);
+
+  const enqueueReminderSync = useCallback((work: () => Promise<void>) => {
+    const next = reminderQueue.current.then(work);
+    reminderQueue.current = next.catch(() => undefined);
+    return next;
+  }, []);
+
+  const loadReminders = useCallback(async (requestPermission = false, cancelled: string[] = []) => {
+    const client = apiRef.current;
+    if (!client) return;
+    if (cancelled.length) {
+      setReminders((list) => list.map((reminder) => cancelled.includes(reminder.id)
+        ? { ...reminder, status: "cancelled" } : reminder));
+    }
+    try {
+      await enqueueReminderSync(async () => {
+        if (client !== apiRef.current) return;
+        if (cancelled.length) await cancelReminderNotifications(cancelled);
+        const list = await client.reminders();
+        if (client !== apiRef.current) return;
+        setReminders(list);
+        setReminderStatus(await syncReminderNotifications(client.base, list, requestPermission));
+      });
+    } catch {
+      if (client === apiRef.current) setReminderStatus("error");
+    }
+  }, [enqueueReminderSync]);
+
+  useEffect(() => {
+    if (!connected) return;
+    void loadReminders();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void loadReminders();
+    });
+    const interval = setInterval(() => {
+      if (AppState.currentState === "active") void loadReminders();
+    }, 30000);
+    return () => {
+      subscription.remove();
+      clearInterval(interval);
+    };
+  }, [connected, server, loadReminders]);
 
   const apply = useCallback((res: ChatResponse) => {
     setSessionId(res.session_id);
@@ -92,37 +144,18 @@ export default function App() {
       },
     ]);
     if (res.speech) speak(res.speech);
-    for (const card of res.cards || []) {
-      if (card.kind === "reminder" || card.kind === "alarm") scheduleReminder(card);
+    const cards = res.cards || [];
+    if (cards.some((card) => ["reminder", "alarm", "reminder_cancelled"].includes(card.kind))) {
+      void loadReminders(false, cards.filter((card) => card.kind === "reminder_cancelled").map((card) => card.id));
     }
-    if ((res.cards || []).some((c) => ["order", "reminder"].includes(c.kind))) {
+    if (cards.some((card) => ["order", "reminder", "alarm", "reminder_cancelled"].includes(card.kind))) {
       refreshHealth();
     }
-  }, [speak]);
+  }, [loadReminders, speak]);
 
   const refreshHealth = async () => {
     if (!apiRef.current) return;
     try { setHealth(await apiRef.current.health()); } catch { /* ignore */ }
-  };
-
-  const scheduleReminder = async (card: any) => {
-    try {
-      const perm = await Notifications.getPermissionsAsync();
-      let granted = perm.status === "granted";
-      if (!granted) {
-        const asked = await Notifications.requestPermissionsAsync();
-        granted = asked.status === "granted";
-      }
-      if (!granted) return;
-      const date = new Date(card.due_at);
-      if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) return;
-      await Notifications.scheduleNotificationAsync({
-        content: { title: "灵犀提醒", body: `${card.due_text} ${card.title}`, sound: true },
-        trigger: { type: "date", date } as any,
-      });
-    } catch {
-      /* 通知不可用不影响主流程 */
-    }
   };
 
   const connect = async () => {
@@ -158,8 +191,18 @@ export default function App() {
       const saved = await AsyncStorage.getItem("lingxi_server");
       const savedVoice = await AsyncStorage.getItem("lingxi_voice");
       const savedFont = await AsyncStorage.getItem("lingxi_font");
+      const savedRate = await AsyncStorage.getItem("lingxi_voice_rate");
+      const savedVolume = await AsyncStorage.getItem("lingxi_voice_volume");
+      const savedCare = await AsyncStorage.getItem("lingxi_care_mode");
+      const savedContrast = await AsyncStorage.getItem("lingxi_high_contrast");
+      const savedDetails = await AsyncStorage.getItem("lingxi_demo_details");
       if (savedVoice === "false") setVoiceOn(false);
       if (savedFont) setFont(Number(savedFont) || 18);
+      if (savedRate) setVoiceRate(Number(savedRate) || 0.95);
+      if (savedVolume) setVoiceVolume(Number(savedVolume) || 1);
+      if (savedCare === "true") setCareMode(true);
+      if (savedContrast === "true") setHighContrast(true);
+      if (savedDetails === "true") setShowTechnicalDetails(true);
       if (saved) {
         setServerInput(saved);
         try {
@@ -227,15 +270,6 @@ export default function App() {
     if (!apiRef.current) return;
     try { setOrders(await apiRef.current.orders()); } catch (e) { toast("加载订单失败", (e as Error).message); }
   };
-  const loadReminders = async () => {
-    if (!apiRef.current) return;
-    try {
-      const list = await apiRef.current.reminders();
-      setReminders(list);
-      list.filter((r) => r.status === "active").forEach(scheduleReminder);
-    } catch (e) { toast("加载提醒失败", (e as Error).message); }
-  };
-
   useEffect(() => {
     if (tab === "orders") loadOrders();
     if (tab === "reminders") loadReminders();
@@ -258,7 +292,7 @@ export default function App() {
     if (!apiRef.current) return;
     try {
       await apiRef.current.deleteReminder(id);
-      setReminders((list) => list.filter((r) => r.id !== id));
+      await loadReminders(false, [id]);
     } catch (e) {
       toast("取消失败", (e as Error).message);
     }
@@ -296,8 +330,21 @@ export default function App() {
     Alert.alert("语音识别暂不可用", `${event.error || "未知错误"}。可以改用文字输入。`);
   });
 
-  const openLink = async (url: string) => {
-    try { await Linking.openURL(url); } catch { toast("无法打开", "当前设备不支持这个链接。"); }
+  const openLink = async (url: string, fallback?: string) => {
+    try {
+      await Linking.openURL(url);
+    } catch {
+      if (fallback) {
+        try {
+          await Linking.openURL(fallback);
+          return;
+        } catch {
+          toast("无法打开地图", "请检查网络连接后重试。");
+        }
+      } else {
+        toast("无法打开", "当前设备不支持这个链接。");
+      }
+    }
   };
 
   const openSms = async (card: any) => {
@@ -310,34 +357,78 @@ export default function App() {
     }
   };
 
-  const logout = async () => {
-    await AsyncStorage.removeItem("lingxi_server");
+  const disconnect = async (forget = false) => {
     apiRef.current = null;
     setServer("");
     setConnected(false);
     setMessages([]);
     setSessionId("");
     setHealth(null);
+    setReminders([]);
+    setReminderStatus("checking");
+    try {
+      await enqueueReminderSync(() => cancelReminderNotifications());
+      if (forget) await AsyncStorage.removeItem("lingxi_server");
+    } catch {
+      toast("无法清理手机上的提醒", "请重新连接后同步，或在系统设置关闭悦龄通知。");
+    }
   };
 
   const updateVoice = async (value: boolean) => {
+    const message = value ? "语音播报已开启" : "语音播报已关闭";
     setVoiceOn(value);
     await AsyncStorage.setItem("lingxi_voice", String(value));
+    await Speech.stop();
+    Speech.speak(message, {
+      language: "zh-CN", rate: voiceRate, volume: voiceVolume,
+    });
   };
   const updateFont = async (value: number) => {
     const next = Math.max(15, Math.min(26, value));
     setFont(next);
     await AsyncStorage.setItem("lingxi_font", String(next));
   };
+  const updateVoiceRate = async (value: number) => {
+    const next = Math.max(0.5, Math.min(1.5, Math.round(value * 20) / 20));
+    setVoiceRate(next);
+    await AsyncStorage.setItem("lingxi_voice_rate", String(next));
+  };
+  const updateVoiceVolume = async (value: number) => {
+    const next = Math.max(0, Math.min(1, Math.round(value * 10) / 10));
+    setVoiceVolume(next);
+    await AsyncStorage.setItem("lingxi_voice_volume", String(next));
+  };
+  const updateCareMode = async (value: boolean) => {
+    setCareMode(value);
+    await AsyncStorage.setItem("lingxi_care_mode", String(value));
+    if (value) {
+      await updateFont(22);
+      await updateVoiceRate(0.8);
+      setHighContrast(true);
+      await AsyncStorage.setItem("lingxi_high_contrast", "true");
+    }
+  };
+  const updateHighContrast = async (value: boolean) => {
+    setHighContrast(value);
+    await AsyncStorage.setItem("lingxi_high_contrast", String(value));
+  };
+  const updateTechnicalDetails = async (value: boolean) => {
+    setShowTechnicalDetails(value);
+    await AsyncStorage.setItem("lingxi_demo_details", String(value));
+  };
+
+  useEffect(() => {
+    if (careMode && tab === "orders") setTab("chat");
+  }, [careMode, tab]);
 
   if (!connected) {
     return (
-      <SafeAreaView style={styles.safe}>
+      <SafeAreaView style={[styles.safe, highContrast && styles.highContrastSafe]}>
         <StatusBar style="dark" />
         <View style={styles.connectWrap}>
-          <View style={styles.logo}><Text style={styles.logoText}>灵</Text></View>
-          <Text style={styles.connectTitle}>灵犀手机助手</Text>
-          <Text style={styles.connectSub}>一句话点外卖、打电话、发短信、设提醒。{"\n"}先连接电脑上的灵犀服务端。</Text>
+          <View style={styles.logo}><Text style={styles.logoText}>悦</Text></View>
+          <Text style={styles.connectTitle}>悦龄助手</Text>
+          <Text style={styles.connectSub}>让手机更简单，让生活更从容。{"\n"}先连接电脑上的悦龄服务端。</Text>
           <TextInput
             style={styles.connectInput}
             value={serverInput}
@@ -361,16 +452,36 @@ export default function App() {
     );
   }
 
+  const mobileTabs = careMode
+    ? ([
+        ["chat", "💬", "助手"],
+        ["reminders", "🔔", "提醒"],
+        ["me", "👤", "我的"],
+      ] as const)
+    : ([
+        ["chat", "💬", "助手"],
+        ["orders", "🧾", "订单"],
+        ["reminders", "🔔", "提醒"],
+        ["me", "👤", "我的"],
+      ] as const);
+  const upcomingReminders = reminders.filter((reminder) => reminder.status === "active" &&
+    Date.parse(reminder.due_at) > Date.now());
+  const pastReminders = reminders.filter((reminder) => !upcomingReminders.includes(reminder));
+
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={[styles.safe, highContrast && styles.highContrastSafe]}>
       <StatusBar style="dark" />
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <View style={styles.header}>
           <View style={styles.headerBrand}>
-            <View style={styles.logoSmall}><Text style={styles.logoTextSmall}>灵</Text></View>
+            <View style={styles.logoSmall}><Text style={styles.logoTextSmall}>悦</Text></View>
             <View>
-              <Text style={styles.headerTitle}>灵犀</Text>
-              <Text style={styles.headerSub}>{health?.llm?.active ? "LLM + 规则引擎" : "规则引擎 · 本地"}</Text>
+              <Text style={styles.headerTitle}>悦龄</Text>
+              <Text style={styles.headerSub}>
+                {showTechnicalDetails
+                  ? (health?.llm?.active ? `规则 + ${health.llm.model}` : "本地规则运行")
+                  : "服务已连接"}
+              </Text>
             </View>
           </View>
           <TouchableOpacity style={styles.headerBtn} onPress={newSession}>
@@ -389,9 +500,11 @@ export default function App() {
             >
               {messages.length === 0 && (
                 <View style={styles.hero}>
-                  <Text style={styles.heroEyebrow}>SMART PHONE AGENT</Text>
-                  <Text style={styles.heroTitle}>一句话，{"\n"}把事办成。</Text>
-                  <Text style={styles.heroSub}>点外卖、打电话、发短信、设提醒、打车导航、记笔记、翻译。</Text>
+                  <Text style={styles.heroEyebrow}>常用帮助</Text>
+                  <Text style={styles.heroTitle}>您想做什么？</Text>
+                  <Text style={styles.heroSub}>
+                    可以直接说，也可以从下面选择。打电话、发短信和下单前会请您确认。
+                  </Text>
                   <View style={styles.chips}>
                     {EXAMPLES.map((e) => (
                       <TouchableOpacity key={e} style={styles.chip} onPress={() => send(e)}>
@@ -404,7 +517,7 @@ export default function App() {
 
               {messages.map((m) => (
                 <View key={m.id} style={[styles.msgRow, m.role === "user" && styles.msgRowUser]}>
-                  {m.role === "assistant" && <View style={styles.avatar}><Text style={styles.avatarText}>灵</Text></View>}
+                  {m.role === "assistant" && <View style={styles.avatar}><Text style={styles.avatarText}>悦</Text></View>}
                   <View style={[styles.msgBody, m.role === "user" && styles.msgBodyUser]}>
                     <View style={[styles.bubble, m.role === "user" ? styles.bubbleUser : styles.bubbleBot]}>
                       <Text style={[styles.bubbleText, { fontSize: font }, m.role === "user" && { color: "#F5FFFB" }]}>
@@ -422,7 +535,7 @@ export default function App() {
                           onAdvance={advanceOrder}
                         />
                       ))}
-                      {!!m.understanding && (
+                      {!!m.understanding && showTechnicalDetails && (
                         <TouchableOpacity
                           style={styles.intentLine}
                           onPress={() => toast(
@@ -451,7 +564,7 @@ export default function App() {
               ))}
               {loading && (
                 <View style={styles.msgRow}>
-                  <View style={styles.avatar}><Text style={styles.avatarText}>灵</Text></View>
+                  <View style={styles.avatar}><Text style={styles.avatarText}>悦</Text></View>
                   <View style={[styles.bubble, styles.bubbleBot, styles.typing]}>
                     <ActivityIndicator color={C.accent} size="small" />
                     <Text style={styles.typingText}>正在理解并准备…</Text>
@@ -472,7 +585,7 @@ export default function App() {
                   style={[styles.input, { fontSize: font }]}
                   value={text}
                   onChangeText={setText}
-                  placeholder="说一句话，例如：点一份牛肉面"
+                  placeholder="说一句话，例如：明天下午三点提醒我吃药"
                   placeholderTextColor="#9AA7A1"
                   multiline
                   editable={!recording}
@@ -552,10 +665,20 @@ export default function App() {
 
         {tab === "reminders" && (
           <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.panelContent}
-            refreshControl={<RefreshControl refreshing={false} onRefresh={loadReminders} />}>
+            refreshControl={<RefreshControl refreshing={false} onRefresh={() => loadReminders()} />}>
             <Text style={styles.panelTitle}>提醒与待办</Text>
-            <Text style={styles.panelSub}>语音创建的提醒会保存在本机服务端，并在手机本地发通知。</Text>
-            {reminders.filter((r) => r.status === "active").length === 0 ? (
+            <Text style={styles.panelSub}>{reminderStatus === "enabled" ? "已开启手机通知，提醒由系统定时发送。"
+              : reminderStatus === "error" ? "暂时无法同步提醒或安排通知，请下拉重试。"
+              : reminderStatus === "checking" ? "正在检查提醒通知…" : "手机通知未开启；提醒仍保存在服务端。"}</Text>
+            {(reminderStatus === "permission" || reminderStatus === "settings") && (
+              <TouchableOpacity style={styles.primaryBtnSmall} onPress={() => {
+                if (reminderStatus === "permission") void loadReminders(true);
+                else void Linking.openSettings().catch(() => toast("请在系统设置允许悦龄通知"));
+              }}>
+                <Text style={styles.primaryBtnText}>{reminderStatus === "permission" ? "开启手机通知" : "打开系统设置"}</Text>
+              </TouchableOpacity>
+            )}
+            {upcomingReminders.length === 0 ? (
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyIcon}>🔔</Text>
                 <Text style={styles.emptyTitle}>没有待办提醒</Text>
@@ -564,7 +687,7 @@ export default function App() {
                   <Text style={styles.primaryBtnText}>试一句</Text>
                 </TouchableOpacity>
               </View>
-            ) : reminders.filter((r) => r.status === "active").map((r) => (
+            ) : upcomingReminders.map((r) => (
               <View key={r.id} style={styles.reminderRow}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.reminderTime}>{r.due_text}</Text>
@@ -573,6 +696,14 @@ export default function App() {
                 <TouchableOpacity onPress={() => removeReminder(r.id)} style={styles.deleteBtn}>
                   <Text style={styles.deleteText}>撤销</Text>
                 </TouchableOpacity>
+              </View>
+            ))}
+            {pastReminders.map((reminder) => (
+              <View key={reminder.id} style={styles.reminderRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.reminderTime}>{reminder.due_text} · {reminder.status === "cancelled" ? "已取消" : "已到时间"}</Text>
+                  <Text style={styles.reminderTitle}>{reminder.title}</Text>
+                </View>
               </View>
             ))}
           </ScrollView>
@@ -588,12 +719,32 @@ export default function App() {
               <Text style={styles.meValue}>{server}</Text>
               <Text style={styles.meHint}>真机请使用电脑局域网 IP；修改后需重新连接。</Text>
               <View style={styles.rowGap}>
-                <TouchableOpacity style={styles.ghostBtnSmall} onPress={() => setConnected(false)}>
+                <TouchableOpacity style={styles.ghostBtnSmall} onPress={() => disconnect()}>
                   <Text style={styles.ghostBtnText}>切换服务端</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.ghostBtnSmall} onPress={logout}>
+                <TouchableOpacity style={styles.ghostBtnSmall} onPress={() => disconnect(true)}>
                   <Text style={[styles.ghostBtnText, { color: C.danger }]}>断开</Text>
                 </TouchableOpacity>
+              </View>
+            </View>
+
+            <View style={styles.meCard}>
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={styles.meLabel}>照护模式</Text>
+                  <Text style={styles.meHint}>一键使用大字、较慢播报、高对比度和简化导航</Text>
+                </View>
+                <Switch value={careMode} onValueChange={updateCareMode} trackColor={{ true: C.accent }} />
+              </View>
+            </View>
+
+            <View style={styles.meCard}>
+              <View style={styles.rowBetween}>
+                <View>
+                  <Text style={styles.meLabel}>高对比度</Text>
+                  <Text style={styles.meHint}>增强页面背景和卡片边界</Text>
+                </View>
+                <Switch value={highContrast} onValueChange={updateHighContrast} trackColor={{ true: C.accent }} />
               </View>
             </View>
 
@@ -617,10 +768,43 @@ export default function App() {
             </View>
 
             <View style={styles.meCard}>
+              <Text style={styles.meLabel}>播报语速</Text>
+              <View style={styles.rowGap}>
+                <TouchableOpacity style={styles.fontBtn} onPress={() => updateVoiceRate(voiceRate - 0.05)}><Text style={styles.fontBtnText}>慢</Text></TouchableOpacity>
+                <Text style={styles.fontValue}>{voiceRate.toFixed(2)}×</Text>
+                <TouchableOpacity style={styles.fontBtn} onPress={() => updateVoiceRate(voiceRate + 0.05)}><Text style={styles.fontBtnText}>快</Text></TouchableOpacity>
+              </View>
+              <Text style={[styles.meLabel, { marginTop: 14 }]}>播报音量</Text>
+              <View style={styles.rowGap}>
+                <TouchableOpacity style={styles.fontBtn} onPress={() => updateVoiceVolume(voiceVolume - 0.1)}><Text style={styles.fontBtnText}>−</Text></TouchableOpacity>
+                <Text style={styles.fontValue}>{Math.round(voiceVolume * 100)}%</Text>
+                <TouchableOpacity style={styles.fontBtn} onPress={() => updateVoiceVolume(voiceVolume + 0.1)}><Text style={styles.fontBtnText}>＋</Text></TouchableOpacity>
+              </View>
+            </View>
+
+            <View style={styles.meCard}>
               <Text style={styles.meLabel}>数据与服务</Text>
-              <Text style={styles.meRow}>意图引擎：{health?.llm?.active ? `规则 + ${health.llm.model}` : "本地规则（未配置 LLM）"}</Text>
               <Text style={styles.meRow}>联系人 {health?.stats.contacts} · 地址 {health?.stats.addresses}</Text>
               <Text style={styles.meRow}>提醒 {health?.stats.reminders} · 订单 {health?.stats.orders}</Text>
+              {showTechnicalDetails && (
+                <Text style={styles.meRow}>
+                  理解方式：{health?.llm?.active ? `规则 + ${health.llm.model}` : "本地规则"}
+                </Text>
+              )}
+            </View>
+
+            <View style={styles.meCard}>
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={styles.meLabel}>答辩演示信息</Text>
+                  <Text style={styles.meHint}>显示理解结果、置信度和运行方式</Text>
+                </View>
+                <Switch
+                  value={showTechnicalDetails}
+                  onValueChange={updateTechnicalDetails}
+                  trackColor={{ true: C.accent }}
+                />
+              </View>
             </View>
 
             <View style={styles.meCard}>
@@ -634,12 +818,7 @@ export default function App() {
         )}
 
         <View style={styles.tabBar}>
-          {([
-            ["chat", "💬", "助手"],
-            ["orders", "🧾", "订单"],
-            ["reminders", "🔔", "提醒"],
-            ["me", "👤", "我的"],
-          ] as const).map(([key, icon, label]) => (
+          {mobileTabs.map(([key, icon, label]) => (
             <TouchableOpacity key={key} style={styles.tabItem} onPress={() => setTab(key)}>
               <Text style={[styles.tabIcon, tab === key && { opacity: 1 }]}>{icon}</Text>
               <Text style={[styles.tabLabel, tab === key && styles.tabLabelActive]}>{label}</Text>
@@ -656,7 +835,7 @@ function CardView({ card, active, onAction, onSend, onOpenLink, onOpenSms, onAdv
   active: boolean;
   onAction: (name: "confirm" | "cancel") => void;
   onSend: (text: string) => void;
-  onOpenLink: (url: string) => void;
+  onOpenLink: (url: string, fallback?: string) => void;
   onOpenSms: (card: Card) => void;
   onAdvance: (id: string) => void;
 }) {
@@ -731,6 +910,9 @@ function CardView({ card, active, onAction, onSend, onOpenLink, onOpenSms, onAdv
     );
   }
   if (c.kind === "device_action") {
+    const isMap = c.action === "navigate" || c.action === "ride";
+    const webMap = c.web_url || c.deep_link;
+    const mapApp = c.app_links?.[Platform.OS];
     return (
       <View style={styles.card}>
         <Text style={styles.cardTitle}>{c.title}</Text>
@@ -749,7 +931,17 @@ function CardView({ card, active, onAction, onSend, onOpenLink, onOpenSms, onAdv
               <Text style={styles.primaryBtnText}>打开短信</Text>
             </TouchableOpacity>
           )}
-          {!["call", "sms"].includes(c.action) && !!c.deep_link && (
+          {isMap && mapApp && (
+            <TouchableOpacity style={styles.primaryBtnSmall} onPress={() => onOpenLink(mapApp, webMap)}>
+              <Text style={styles.primaryBtnText}>打开高德地图 App</Text>
+            </TouchableOpacity>
+          )}
+          {isMap && webMap && (
+            <TouchableOpacity style={styles.ghostBtnSmall} onPress={() => onOpenLink(webMap)}>
+              <Text style={styles.ghostBtnText}>打开网页版地图</Text>
+            </TouchableOpacity>
+          )}
+          {!isMap && !["call", "sms"].includes(c.action) && !!c.deep_link && (
             <TouchableOpacity style={styles.primaryBtnSmall} onPress={() => onOpenLink(c.deep_link)}>
               <Text style={styles.primaryBtnText}>打开应用</Text>
             </TouchableOpacity>
@@ -763,7 +955,7 @@ function CardView({ card, active, onAction, onSend, onOpenLink, onOpenSms, onAdv
       <View style={styles.card}>
         <Text style={styles.reminderTime}>{c.due_text}</Text>
         <Text style={styles.cardTitle}>{c.title}</Text>
-        <Text style={styles.cardFine}>已加入本机提醒，系统通知会按时提醒你。</Text>
+        <Text style={styles.cardFine}>已保存；可在「提醒」查看手机通知状态或撤销。</Text>
       </View>
     );
   }
@@ -781,7 +973,7 @@ function CardView({ card, active, onAction, onSend, onOpenLink, onOpenSms, onAdv
   if (c.kind === "answer") {
     return (
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>{c.title || "灵犀回答"}</Text>
+        <Text style={styles.cardTitle}>{c.title || "悦龄回答"}</Text>
         <Text style={styles.cardText}>{c.text}</Text>
         <Text style={styles.cardFine}>{c.source}{c.model ? ` · ${c.model}` : ""}</Text>
       </View>
@@ -856,6 +1048,7 @@ function CardView({ card, active, onAction, onSend, onOpenLink, onOpenSms, onAdv
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: C.bg, paddingTop: Platform.OS === "android" ? 26 : 0 },
+  highContrastSafe: { backgroundColor: "#FFFFFF" },
   connectWrap: { flex: 1, paddingHorizontal: 26, justifyContent: "center" },
   logo: { width: 64, height: 64, borderRadius: 20, backgroundColor: C.accent, alignItems: "center", justifyContent: "center", marginBottom: 18 },
   logoText: { color: "#fff", fontSize: 30, fontWeight: "800" },
@@ -877,9 +1070,9 @@ const styles = StyleSheet.create({
   headerBtn: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: 9, backgroundColor: C.soft },
   headerBtnText: { color: C.accent, fontSize: 12, fontWeight: "700" },
   chatContent: { padding: 14, paddingBottom: 10 },
-  hero: { backgroundColor: "#fff", borderRadius: 20, padding: 20, borderWidth: 1, borderColor: C.line, marginBottom: 16 },
-  heroEyebrow: { fontSize: 9, letterSpacing: 2, fontWeight: "800", color: C.accent },
-  heroTitle: { fontSize: 32, fontWeight: "800", color: C.ink, marginTop: 8, lineHeight: 40 },
+  hero: { backgroundColor: "#fff", borderRadius: 14, padding: 20, borderWidth: 1, borderColor: C.line, marginBottom: 16 },
+  heroEyebrow: { fontSize: 12, fontWeight: "700", color: C.amber, borderLeftWidth: 3, borderLeftColor: "#E8B44E", paddingLeft: 8 },
+  heroTitle: { fontSize: 28, fontWeight: "800", color: C.ink, marginTop: 10, lineHeight: 36 },
   heroSub: { fontSize: 13, color: C.muted, lineHeight: 21, marginTop: 8, marginBottom: 14 },
   chips: { gap: 7 },
   chip: { backgroundColor: "#F5FAF7", borderWidth: 1, borderColor: C.line, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },

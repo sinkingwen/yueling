@@ -25,7 +25,7 @@ if (-not $hasDemoPassword -and (Test-Path $envFile)) {
 }
 
 Write-Host ""
-Write-Host "  灵犀手机助手 v2.0" -ForegroundColor Cyan
+Write-Host "  悦龄助手 v2.0" -ForegroundColor Cyan
 Write-Host "  本机访问：http://127.0.0.1:$port" -ForegroundColor Green
 Write-Host "  手机访问：http://<电脑局域网IP>:$port（需同一 Wi-Fi）" -ForegroundColor Green
 Write-Host "  按 Ctrl+C 停止" -ForegroundColor DarkGray

@@ -1,7 +1,13 @@
 """对话与工具执行测试（走真实 FastAPI 路由）。"""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
 from app import store
+from app.tools import maps
 
 
 def new_session(client):
@@ -83,7 +89,66 @@ def test_reminder_create_and_cancel(client):
 
     r2 = chat(client, sid, "取消开会提醒")
     assert "已取消" in r2["reply"]
+    assert r2["cards"] == [{"kind": "reminder_cancelled", "id": r["cards"][0]["id"]}]
     assert len(store.list_reminders()) == 0
+
+
+@pytest.mark.parametrize(
+    ("statement", "action", "android_entry"),
+    [("导航去天津站", "navigate", "keywordNavi"), ("打车去天津站", "ride", "poi")],
+)
+def test_map_handoff_after_confirmation(client, statement, action, android_entry):
+    sid = new_session(client)
+    preview = chat(client, sid, statement)["card"]
+    assert preview["kind"] == "confirm_action"
+    assert preview["action"] == action
+    assert "app_links" not in preview and "web_url" not in preview
+
+    result = act(client, sid, "confirm")
+    card = result["card"]
+    assert result["pending"] is None
+    assert (card["kind"], card["action"], card["destination"]) == ("device_action", action, "天津站")
+    assert card["app_links"]["android"].startswith(f"androidamap://{android_entry}?")
+    assert card["app_links"]["ios"].startswith("iosamap://poi?")
+    assert parse_qs(urlsplit(card["web_url"]).query)["callnative"] == ["0"]
+
+
+def test_cancelling_map_confirmation_does_not_return_link(client):
+    sid = new_session(client)
+    chat(client, sid, "导航去天津站")
+    cancelled = act(client, sid, "cancel")
+    assert cancelled["pending"] is None
+    assert not cancelled["cards"]
+
+
+def test_map_links_encode_destination_as_one_parameter():
+    destination = "天津站 A/B & 南广场 #2"
+    links = maps.handoff(destination, driving=True)
+    assert parse_qs(urlsplit(links["app_links"]["android"]).query)["keyword"] == [destination]
+    assert parse_qs(urlsplit(links["app_links"]["ios"]).query)["name"] == [destination]
+    assert parse_qs(urlsplit(links["web_url"]).query)["keyword"] == [destination]
+
+
+def test_cancel_latest_reminder_in_this_session(client):
+    sid = new_session(client)
+    first = chat(client, sid, "明天下午三点提醒我开会")["card"]
+    latest = chat(client, sid, "明天下午四点提醒我买菜")["card"]
+    cancelled = chat(client, sid, "取消这个提醒")
+    assert cancelled["card"]["id"] == latest["id"]
+    assert [reminder["id"] for reminder in store.list_reminders()] == [first["id"]]
+
+
+def test_manual_reminder_time_and_cancel(client):
+    due = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=10)
+    assert client.post("/api/reminders", json={"title": "  ", "due_at": due.isoformat()}).status_code == 400
+    assert client.post("/api/reminders", json={"title": "开会", "due_at": "2000-01-01T00:00:00Z"}).status_code == 400
+    response = client.post("/api/reminders", json={"title": "  开会  ", "due_at": due.isoformat()})
+    assert response.status_code == 200
+    reminder = response.json()
+    assert reminder["title"] == "开会"
+    assert datetime.fromisoformat(reminder["due_at"]) == due
+    assert client.delete(f"/api/reminders/{reminder['id']}").status_code == 200
+    assert client.get("/api/reminders").json()[0]["status"] == "cancelled"
 
 
 def test_reminder_missing_time_flow(client):

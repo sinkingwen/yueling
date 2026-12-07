@@ -24,6 +24,9 @@ MERCHANTS: list[dict[str, Any]] = [
             {"id": "n3", "name": "鲜肉小馄饨", "price": 15.0, "aliases": ["馄饨", "小馄饨"], "desc": "手工现包", "spicy": False},
             {"id": "n4", "name": "卤蛋", "price": 3.0, "aliases": ["卤蛋", "鸡蛋"], "desc": "入味", "spicy": False},
             {"id": "n5", "name": "凉拌黄瓜", "price": 8.0, "aliases": ["凉拌黄瓜", "拍黄瓜"], "desc": "清爽解腻", "spicy": False},
+            {"id": "n6", "name": "老北京炸酱面", "price": 20.0, "aliases": ["炸酱面", "老北京炸酱面"], "desc": "酱香浓郁，配时蔬菜码", "spicy": False},
+            {"id": "n7", "name": "怡宝纯净水", "price": 3.0, "aliases": ["怡宝", "怡宝纯净水"], "desc": "555 毫升", "spicy": False},
+            {"id": "n8", "name": "农夫山泉饮用水", "price": 3.0, "aliases": ["农夫山泉", "农夫山泉饮用水"], "desc": "550 毫升", "spicy": False},
         ],
     },
     {
@@ -102,7 +105,8 @@ GENERIC_FOOD = {
     "面": ["n1", "n2"], "面条": ["n1", "n2"], "饭": ["c4", "h1"],
     "汉堡": ["b1", "b2"], "炸鸡": ["b5"], "奶茶": ["t1"], "咖啡": ["t2"],
     "沙拉": ["s1", "s2"], "饺子": ["d1", "d2"], "粥": ["d3"],
-    "饮料": ["b4", "t1", "t3"], "早餐": ["d3", "n3"], "夜宵": ["b5", "c1"],
+    "矿泉水": ["n7", "n8"], "瓶水": ["n7", "n8"], "饮料": ["b4", "t1", "t3"],
+    "早餐": ["d3", "n3"], "夜宵": ["b5", "c1"],
 }
 QTY_UNITS = r"(份|碗|杯|个|盒|只|根|串|张|瓶|罐)"
 QTY_TOKEN = r"(\d{1,2}|[一二两三四五六七八九十]{1,2}|半)"
@@ -215,8 +219,10 @@ def match_dishes(text: str, merchant_hint: str = "") -> tuple[list[dict[str, Any
 
 def suggest_for(text: str) -> list[dict[str, Any]]:
     """泛化词（面/汉堡/奶茶）对应的候选，只用于出选项，不直接下单。"""
-    for word, ids in GENERIC_FOOD.items():
+    # 长词优先，避免“炸酱面再加瓶水”先被泛化的“面”截走候选。
+    for word in sorted(GENERIC_FOOD, key=len, reverse=True):
         if word in text:
+            ids = GENERIC_FOOD[word]
             out = []
             for iid in ids[:4]:
                 it = ITEMS[iid]
@@ -304,5 +310,5 @@ def order_preview(merchant: dict[str, Any], items: list[dict[str, Any]], address
         "note": note,
         "eta_minutes": merchant["delivery_min"],
         "payment": "模拟支付（不扣款）",
-        "platform": "灵犀沙箱外卖",
+        "platform": "悦龄沙箱外卖",
     }

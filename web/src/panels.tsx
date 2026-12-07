@@ -5,7 +5,8 @@ import {
   ShieldCheck, Smartphone, Star, Trash2, User, Users,
 } from "lucide-react";
 import { api } from "./api";
-import type { Address, Contact, Health, Order, Preferences, Reminder } from "./types";
+import type { Address, Contact, Health, Order, Preferences } from "./types";
+import type { useReminders } from "./useReminders";
 
 const money = (n: number) =>
   `¥${Number(n || 0).toLocaleString("zh-CN", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
@@ -192,69 +193,66 @@ function defaultWhen(): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:00`;
 }
 
-export function RemindersPanel({ onSend, onToast }: { onSend: (t: string) => void; onToast: (m: string) => void }) {
-  const [reminders, setReminders] = useState<Reminder[]>([]);
+export function RemindersPanel({ state, onDelete, onSend, onToast }: {
+  state: ReturnType<typeof useReminders>;
+  onDelete: (id: string) => Promise<void>;
+  onSend: (text: string) => void;
+  onToast: (message: string) => void;
+}) {
   const [title, setTitle] = useState("");
   const [when, setWhen] = useState(defaultWhen());
   const [showForm, setShowForm] = useState(false);
-  const [loading, setLoading] = useState(true);
-
-  const load = async () => {
-    try {
-      setReminders(await api.reminders());
-    } catch (e) {
-      onToast((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  };
-  useEffect(() => { load(); }, []);
+  const [saving, setSaving] = useState(false);
+  const { reminders, checkedAt, syncError, permission, changed, enable } = state;
 
   const add = async () => {
     if (!title.trim() || !when) {
       onToast("请填写提醒事项和时间");
       return;
     }
+    const due = new Date(when);
+    if (!(due.getTime() > Date.now())) {
+      onToast("请设置晚于现在的提醒时间");
+      return;
+    }
+    setSaving(true);
     try {
-      await api.addReminder(title.trim(), when);
+      await api.addReminder(title.trim(), due.toISOString());
       setTitle("");
       setShowForm(false);
-      await load();
-      onToast("提醒已创建");
+      onToast("提醒已保存，请保持悦龄页面打开");
+      await changed();
     } catch (e) {
       onToast((e as Error).message);
+    } finally {
+      setSaving(false);
     }
   };
 
-  const remove = async (id: string) => {
-    try {
-      await api.deleteReminder(id);
-      await load();
-      onToast("提醒已取消");
-    } catch (e) {
-      onToast((e as Error).message);
-    }
-  };
-
-  const active = reminders.filter((r) => r.status === "active");
-  const done = reminders.filter((r) => r.status !== "active");
+  const active = reminders.filter((reminder) => reminder.status === "active" && Date.parse(reminder.due_at) > Date.now());
+  const done = reminders.filter((reminder) => !active.includes(reminder));
 
   return (
     <div className="panel">
       <PanelHead
         title="提醒与待办"
-        sub="语音创建的提醒会立即出现在这里；也可以手动补一条。"
+        sub="请保持悦龄页面打开并连接服务端。关闭网页后不会收到网页提醒。"
         action={<button type="button" className="btn btn-primary" onClick={() => setShowForm((v) => !v)}><Plus size={15} /> 新建</button>}
       />
+      <div className="reminder-row">
+        {permission === "default" && <button type="button" className="btn btn-ghost" onClick={enable}><BellRing size={16} /> 开启系统通知</button>}
+        {permission === "granted" ? "已允许系统通知" : permission === "denied" ? "浏览器已阻止通知；仍可在页面内查看提醒。" : "到点会在页面内显示提醒。"}
+      </div>
+      {syncError && <p role="status">暂时无法同步提醒，请检查服务端连接。</p>}
       {showForm && (
         <div className="inline-form">
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="提醒事项，例如：给妈妈回电话" />
-          <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
-          <button type="button" className="btn btn-primary" onClick={add}>保存</button>
+          <input aria-label="提醒事项" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="提醒事项，例如：给妈妈回电话" />
+          <input aria-label="提醒时间" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+          <button type="button" className="btn btn-primary" disabled={saving} onClick={add}>保存</button>
         </div>
       )}
 
-      {loading ? <div className="skeleton" /> : (
+      {!checkedAt && !syncError ? <div className="skeleton" /> : (
         <>
           <div className="reminder-group-title">接下来 <span>{active.length}</span></div>
           {active.length === 0 ? (
@@ -266,19 +264,19 @@ export function RemindersPanel({ onSend, onToast }: { onSend: (t: string) => voi
                 <div className="reminder-tile" key={r.id}>
                   <div className="reminder-tile-time"><Clock size={15} /> {r.due_text}</div>
                   <div className="reminder-tile-title">{r.title}</div>
-                  <button type="button" className="icon-btn subtle" onClick={() => remove(r.id)} title="取消提醒"><Trash2 size={16} /></button>
+                  <button type="button" className="icon-btn subtle" onClick={() => onDelete(r.id)} title="取消提醒"><Trash2 size={16} /></button>
                 </div>
               ))}
             </div>
           )}
           {done.length > 0 && (
             <>
-              <div className="reminder-group-title muted">已取消 <span>{done.length}</span></div>
+              <div className="reminder-group-title muted">历史提醒 <span>{done.length}</span></div>
               {done.map((r) => (
                 <div className="reminder-row muted" key={r.id}>
                   <span><Clock size={14} /> {r.due_text}</span>
                   <span>{r.title}</span>
-                  <span className="badge">已取消</span>
+                  <span className="badge">{r.status === "cancelled" ? "已取消" : "已到时间"}</span>
                 </div>
               ))}
             </>
@@ -427,11 +425,15 @@ export function ContactsPanel({ onToast }: { onToast: (m: string) => void }) {
 }
 
 // ---------------------------------------------------------------- 设置
-export function SettingsPanel({ health, prefs, voiceOn, onVoiceOn, onSave, onInstall, canInstall, onReset, onToast }: {
+export function SettingsPanel({ health, prefs, voiceOn, onVoiceOn, voiceRate, onVoiceRate, voiceVolume, onVoiceVolume, onSave, onInstall, canInstall, onReset, onToast }: {
   health: Health | null;
   prefs: Preferences;
   voiceOn: boolean;
   onVoiceOn: (v: boolean) => void;
+  voiceRate: number;
+  onVoiceRate: (v: number) => void;
+  voiceVolume: number;
+  onVoiceVolume: (v: number) => void;
   onSave: (values: Record<string, string>) => Promise<void>;
   onInstall: () => void;
   canInstall: boolean;
@@ -441,23 +443,53 @@ export function SettingsPanel({ health, prefs, voiceOn, onVoiceOn, onSave, onIns
   const [nickname, setNickname] = useState(prefs.nickname || "");
   const [city, setCity] = useState(prefs.city || "北京");
   const [bigFont, setBigFont] = useState(prefs.big_font === "true");
+  const [careMode, setCareMode] = useState(prefs.care_mode === "true");
+  const [highContrast, setHighContrast] = useState(prefs.high_contrast === "true");
+  const [simpleMode, setSimpleMode] = useState(prefs.simple_mode === "true");
+  const [demoMode, setDemoMode] = useState(prefs.demo_mode === "true");
+  const [demoSaving, setDemoSaving] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setNickname(prefs.nickname || "");
     setCity(prefs.city || "北京");
     setBigFont(prefs.big_font === "true");
+    setCareMode(prefs.care_mode === "true");
+    setHighContrast(prefs.high_contrast === "true");
+    setSimpleMode(prefs.simple_mode === "true");
+    setDemoMode(prefs.demo_mode === "true");
   }, [prefs]);
 
   const save = async () => {
     setSaving(true);
     try {
-      await onSave({ nickname, city, big_font: String(bigFont), voice_reply: String(voiceOn) });
+      await onSave({
+        nickname, city, big_font: String(bigFont), voice_reply: String(voiceOn),
+        care_mode: String(careMode), high_contrast: String(highContrast), simple_mode: String(simpleMode),
+        voice_rate: voiceRate.toFixed(2), voice_volume: voiceVolume.toFixed(2), demo_mode: String(demoMode),
+      });
       onToast("设置已保存");
     } catch (e) {
       onToast((e as Error).message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const toggleDemoMode = async () => {
+    if (demoSaving) return;
+    const previous = demoMode;
+    const next = !previous;
+    setDemoMode(next);
+    setDemoSaving(true);
+    try {
+      await onSave({ demo_mode: String(next) });
+      onToast(next ? "答辩与评测功能已开启" : "答辩与评测功能已关闭");
+    } catch (e) {
+      setDemoMode(previous);
+      onToast(`保存失败：${(e as Error).message}`);
+    } finally {
+      setDemoSaving(false);
     }
   };
 
@@ -476,6 +508,55 @@ export function SettingsPanel({ health, prefs, voiceOn, onVoiceOn, onSave, onIns
       <PanelHead title="设置" sub="偏好、服务状态与数据管理" />
 
       <div className="settings-grid">
+        <section className="settings-card demo-settings">
+          <div className="demo-settings-copy">
+            <h3><Cpu size={16} /> 答辩与评测</h3>
+            <p className="settings-desc">开启后显示意图、参数和风险等级，并可进行语料评测与用户测试汇总。</p>
+          </div>
+          <label className="switch-row demo-settings-switch">
+            <span>
+              显示答辩与评测功能
+              <small>{demoMode ? "已开启，可从导航栏进入评测" : "当前关闭，不影响日常使用"}</small>
+            </span>
+            <button
+              type="button"
+              className={`switch ${demoMode ? "on" : ""}`}
+              onClick={toggleDemoMode}
+              disabled={demoSaving}
+              aria-label="显示答辩与评测功能"
+              aria-pressed={demoMode}
+            >
+              <span />
+            </button>
+          </label>
+        </section>
+
+        <section className="settings-card care-settings">
+          <h3><ShieldCheck size={16} /> 照护模式</h3>
+          <p className="settings-desc">一键启用大字、高对比度、简化导航和较慢语速，适合长辈或视力、操作能力受限时使用。</p>
+          <label className="switch-row">
+            <span>启用照护模式<small>保留对话、提醒和设置三个主要入口</small></span>
+            <button type="button" className={`switch ${careMode ? "on" : ""}`} onClick={() => {
+              const next = !careMode;
+              setCareMode(next);
+              if (next) {
+                setBigFont(true);
+                setHighContrast(true);
+                setSimpleMode(true);
+                onVoiceRate(0.82);
+              }
+            }} aria-label="照护模式"><span /></button>
+          </label>
+          <label className="switch-row">
+            <span>高对比度<small>加深文字、边框与按钮颜色</small></span>
+            <button type="button" className={`switch ${highContrast ? "on" : ""}`} onClick={() => setHighContrast((v) => !v)} aria-label="高对比度"><span /></button>
+          </label>
+          <label className="switch-row">
+            <span>简化导航<small>隐藏订单、联系人和调试入口</small></span>
+            <button type="button" className={`switch ${simpleMode ? "on" : ""}`} onClick={() => setSimpleMode((v) => !v)} aria-label="简化导航"><span /></button>
+          </label>
+        </section>
+
         <section className="settings-card">
           <h3><User size={16} /> 个人信息</h3>
           <label className="form-row">
@@ -492,28 +573,42 @@ export function SettingsPanel({ health, prefs, voiceOn, onVoiceOn, onSave, onIns
               <span />
             </button>
           </label>
+          <label className="range-row">
+            <span>播报语速 <strong>{voiceRate.toFixed(2)}×</strong></span>
+            <input type="range" min="0.5" max="1.5" step="0.05" value={voiceRate}
+              onChange={(e) => onVoiceRate(Number(e.target.value))} aria-label="播报语速" />
+          </label>
+          <label className="range-row">
+            <span>播报音量 <strong>{Math.round(voiceVolume * 100)}%</strong></span>
+            <input type="range" min="0" max="1" step="0.05" value={voiceVolume}
+              onChange={(e) => onVoiceVolume(Number(e.target.value))} aria-label="播报音量" />
+          </label>
           <label className="switch-row">
             <span>语音播报<small>助手回复时朗读</small></span>
-            <button type="button" className={`switch ${voiceOn ? "on" : ""}`} onClick={() => onVoiceOn(!voiceOn)} aria-label="语音播报">
+            <button type="button" className={`switch ${voiceOn ? "on" : ""}`} onClick={() => onVoiceOn(!voiceOn)} aria-label="语音播报" aria-pressed={voiceOn}>
               <span />
             </button>
           </label>
           <button type="button" className="btn btn-primary" onClick={save} disabled={saving}>
-            <Save size={15} /> {saving ? "保存中…" : "保存设置"}
+            <Save size={15} /> {saving ? "保存中…" : "保存个人与显示设置"}
           </button>
         </section>
 
         <section className="settings-card">
           <h3><Server size={16} /> 服务状态</h3>
-          <div className="status-row"><span className="live-dot on" /> 后端 API <strong>在线</strong></div>
-          <div className="status-row"><Cpu size={14} /> 意图引擎
-            <strong>{health?.llm?.active ? `规则 + ${health.llm.model}` : "本地规则（LLM 未配置）"}</strong>
-          </div>
-          <div className="status-row"><Database size={14} /> 数据
+          <div className="status-row"><span className="live-dot on" /> 服务连接 <strong>正常</strong></div>
+          <div className="status-row"><Database size={14} /> 已保存
             <strong>{health?.stats?.contacts || 0} 联系人 · {health?.stats?.reminders || 0} 提醒 · {health?.stats?.orders || 0} 订单</strong>
           </div>
-          <div className="status-row"><ShieldCheck size={14} /> 执行策略 <strong>白名单 + 风险分级</strong></div>
-          <div className="status-foot">版本 v{health?.version || "2.0.0"} · {health?.app || "灵犀手机助手"}</div>
+          {demoMode && (
+            <div className="demo-details">
+              <div className="status-row"><Cpu size={14} /> 理解方式
+                <strong>{health?.llm?.active ? `本地规则 + ${health.llm.model}` : "本地规则"}</strong>
+              </div>
+              <div className="status-row"><ShieldCheck size={14} /> 操作保护 <strong>风险分级 + 执行前确认</strong></div>
+            </div>
+          )}
+          <div className="status-foot">版本 v{health?.version || "2.0.0"} · {health?.app || "悦龄助手"}</div>
         </section>
 
         <section className="settings-card">

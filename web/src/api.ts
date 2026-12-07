@@ -1,6 +1,19 @@
 import type {
-  Address, ChatResponse, Contact, Dashboard, Health, Order, Preferences, Reminder,
+  Address, ChatResponse, Contact, Dashboard, EvaluationCaseInput, EvaluationDatasetType,
+  EvaluationResult, Health, Order, Preferences, Reminder, UsabilityRecord, UsabilityResult,
 } from "./types";
+
+export type CompanionRole = "friend" | "storyteller" | "daily";
+export type CompanionTopic = "pingshu" | "opera" | "gardening" | "walking";
+export type CompanionTurn = { role: "user" | "assistant"; content: string };
+export type CompanionReply = {
+  reply: string;
+  source: "local" | "model";
+  suggestions: string[];
+  preference_offer: CompanionTopic | null;
+  story_step: number;
+  handoff: boolean;
+};
 
 const BASE = (import.meta.env.VITE_API_BASE as string | undefined) || "";
 
@@ -17,12 +30,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* ignore */
     }
+    if (res.status === 405 && path === "/api/usability/analyze") {
+      detail = "当前运行的后端版本不支持用户测试汇总。请停止服务后重新运行 run.sh（Windows 使用 run.ps1），再刷新页面。";
+    }
     throw new Error(detail || `请求失败（${res.status}）`);
   }
   return res.json() as Promise<T>;
 }
 
 export const api = {
+  companion: (body: {
+    role: CompanionRole; text: string; history: CompanionTurn[]; topic: CompanionTopic | null;
+    story_step: number; cloud: boolean;
+  }, signal: AbortSignal) => request<CompanionReply>("/api/companion/chat", {
+    method: "POST", body: JSON.stringify(body), signal,
+  }),
   health: () => request<Health>("/api/health"),
   newSession: () => request<ChatResponse>("/api/session", { method: "POST" }),
   chat: (session_id: string, text: string, device?: Record<string, unknown>) =>
@@ -65,5 +87,19 @@ export const api = {
       body: JSON.stringify({ values }),
     }),
   dashboard: () => request<Dashboard>("/api/dashboard"),
+  evaluationSeed: () => request<{
+    name: string; dataset_type: EvaluationDatasetType; cases: EvaluationCaseInput[];
+  }>("/api/evaluation/seed"),
+  runEvaluation: (body: {
+    name: string; dataset_type: EvaluationDatasetType; cases: EvaluationCaseInput[];
+  }) => request<EvaluationResult>("/api/evaluation/run", {
+    method: "POST",
+    body: JSON.stringify(body),
+  }),
+  analyzeUsability: (body: { name: string; records: UsabilityRecord[] }) =>
+    request<UsabilityResult>("/api/usability/analyze", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   resetDemo: () => request<{ ok: boolean; message: string }>("/api/demo/reset", { method: "POST" }),
 };

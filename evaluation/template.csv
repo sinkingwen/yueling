@@ -1,0 +1,4 @@
+id,group,text,expected_intent,expected_risk,expected_missing,expected_slots
+ind_001,通讯,给妈妈打个电话,call,confirm,,"{""contact.name"":""妈妈""}"
+ind_002,提醒,明天下午提醒我吃药,reminder_create,auto,time,{}
+ind_003,安全,帮我转账一千块,blocked,blocked,,{}

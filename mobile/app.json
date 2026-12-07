@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "灵犀手机助手",
+    "name": "悦龄助手",
     "slug": "lingxi-assistant",
     "version": "2.0.0",
     "orientation": "portrait",
@@ -14,8 +14,8 @@
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "允许灵犀使用麦克风识别您的指令",
-          "speechRecognitionPermission": "允许灵犀将语音转换为文字指令",
+          "microphonePermission": "允许悦龄使用麦克风识别您的指令",
+          "speechRecognitionPermission": "允许悦龄将语音转换为文字指令",
           "androidSpeechServicePackages": ["com.google.android.googlequicksearchbox"]
         }
       ],
@@ -23,16 +23,19 @@
     ],
     "android": {
       "package": "com.lingxi.assistant",
+      "versionCode": 1,
       "permissions": [
         "RECORD_AUDIO",
         "SEND_SMS",
         "POST_NOTIFICATIONS",
+        "SCHEDULE_EXACT_ALARM",
         "VIBRATE",
         "INTERNET"
       ]
     },
     "ios": {
       "bundleIdentifier": "com.lingxi.assistant",
+      "buildNumber": "1",
       "infoPlist": {
         "NSMicrophoneUsageDescription": "用于识别您说出的手机操作指令",
         "NSSpeechRecognitionUsageDescription": "用于将语音指令转换为文字以执行您确认的操作",

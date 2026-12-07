@@ -1,9 +1,10 @@
 """DeepSeek / OpenAI 兼容大模型适配层。
 
-三种用途，彼此隔离：
+用途彼此隔离：
 1. route：低置信度口语 → 标准指令（只做改写，不执行）；
 2. answer：开放式问答/解释/建议（不碰工具）；
 3. translate：翻译（只返回译文）。
+4. companion：陪伴对话（只返回文本）。
 
 模型没有工具调用权限；所有手机动作仍由规则解析 + 白名单工具 + 风险策略完成。
 """
@@ -18,6 +19,9 @@ import httpx
 
 from ..config import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLM_MODE, LLM_TIMEOUT, TZ
 from .lexicon import INTENTS
+
+COMPANION_MAX_CHARS = 80
+_COMPANION_SENTENCES = re.compile(r'.+?(?:(?:[。！？!?；;]|(?<!\d)\.|\.(?!\d))+[”’」』）"\']*|(?=\n|$))')
 
 
 def available() -> bool:
@@ -59,6 +63,50 @@ def _content(data: dict[str, Any]) -> str:
         return str(data["choices"][0]["message"]["content"]).strip()
     except (KeyError, IndexError, TypeError):
         return ""
+
+
+def _short_companion_reply(text: str, truncated: bool) -> str:
+    sentences: list[str] = []
+    for match in _COMPANION_SENTENCES.finditer(text):
+        sentence = match[0].strip()
+        if not sentence:
+            continue
+        if not sentence.rstrip('”’」』）"\'').endswith(tuple("。！？!?；;.")):
+            if truncated:
+                break
+            sentence += "。"
+        if sum(map(len, sentences)) + len(sentence) > COMPANION_MAX_CHARS:
+            break
+        sentences.append(sentence)
+        if len(sentences) == 2 or "？" in sentence or "?" in sentence:
+            break
+    return "".join(sentences)
+
+
+def companion(text: str, role_rule: str, history: list[dict[str, str]], topic: str) -> str:
+    system = (
+        "你是悦龄的 AI 陪伴角色，服务对象是老年用户。" + role_rule + "\n"
+        f"用易懂的口语回答，最多两句、共 {COMPANION_MAX_CHARS} 字以内。一句话能说清就不说两句。"
+        "优先接着用户刚刚说的具体内容，不重复已经回答过的问题；每次最多问一个问题。"
+        "不写标题、列表、总结或 Markdown。请坦诚自己是 AI，不冒充家人或医生；"
+        "不要求用户保密或只和你交往，不索取身份、电话或住址，不诊断或推荐药物。"
+        "有紧急危险时建议联系身边可信的人和当地紧急服务。"
+        "不能操作设备，不声称已打电话、发消息或设提醒，不生成操作链接。"
+    )
+    if topic:
+        system += "\n用户同意记住的聊天偏好：" + topic
+    data = _post({
+        "model": LLM_MODEL,
+        "messages": [{"role": "system", "content": system}, *history, {"role": "user", "content": text}],
+        "temperature": 0.5,
+        "max_tokens": 240,
+    })
+    try:
+        choice = data["choices"][0] if data else {}
+        content = choice["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    return _short_companion_reply(content, choice.get("finish_reason") == "length") if isinstance(content, str) else ""
 
 
 # ---------------------------------------------------------------------------
@@ -120,14 +168,14 @@ def answer(text: str, history: list[dict[str, str]] | None = None) -> dict[str, 
         return None
     now = datetime.now(TZ)
     system = (
-        "你是“灵犀”，一个中文手机助手。请用简洁、自然的中文回答，通常 2—5 句，先直接回答，必要时再给一步可执行建议。\n"
+        "你是“悦龄”，一个面向老年用户的中文智能生活助手。请用简洁、自然、易懂的中文回答，通常 2—5 句，先直接回答，必要时再给一步可执行建议。\n"
         f"当前时间：{now.strftime('%Y年%m月%d日 %H:%M')}（东八区）。\n"
         "你可以回答常识、解释概念、给生活建议、写作润色、翻译；但你无法实时上网、无法查询天气/订单/余额/新闻，"
         "不要编造实时数据，也不要假装已经执行了手机操作。\n"
         "如果用户要打电话、发短信、点外卖、设提醒、打车、导航，请提示他用一句话指令，例如"
         "“给妈妈打电话”“明天下午三点提醒我开会”“点一份牛肉面”。\n"
         "不要提供医疗诊断、转账、违法或侵犯隐私的建议；紧急情况建议拨打 120/110。\n"
-        "不要提及底层模型或供应商，以“灵犀”的身份回答。不要使用 Markdown 表格。"
+        "不要提及底层模型或供应商，以“悦龄”的身份回答。不要使用 Markdown 表格。"
     )
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     for item in (history or [])[-6:]:

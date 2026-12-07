@@ -139,6 +139,133 @@ export interface Dashboard {
   notes: Array<Record<string, unknown>>;
 }
 
+export type EvaluationDatasetType = "independent" | "development" | "seed";
+
+export interface EvaluationCaseInput {
+  id: string;
+  group: string;
+  text: string;
+  expected_intent: string;
+  expected_risk?: Risk;
+  expected_missing?: string[];
+  expected_slots?: Record<string, unknown>;
+  slot_equals?: Record<string, unknown>;
+  slot_text_contains?: Array<string | number | boolean>;
+  base_time?: string;
+  default_city?: string;
+}
+
+export interface EvaluationCaseResult {
+  id: string;
+  group: string;
+  text: string;
+  expected_intent: string;
+  actual_intent: string;
+  expected_risk: Risk | null;
+  actual_risk: Risk;
+  expected_missing: string[] | null;
+  actual_missing: string[];
+  expected_slots: Record<string, unknown>;
+  actual_slot_values: Record<string, unknown>;
+  actual_slots: Record<string, unknown>;
+  checks: Record<string, boolean>;
+  failed_checks: string[];
+  passed: boolean;
+  reason: string;
+}
+
+export interface EvaluationMetric {
+  label: string;
+  support: number;
+  predicted: number;
+  precision: number | null;
+  recall: number | null;
+  f1: number | null;
+}
+
+export interface EvaluationResult {
+  schema_version: number;
+  generated_at: string;
+  dataset: {
+    name: string;
+    type: EvaluationDatasetType;
+    cases: number;
+    stored: boolean;
+  };
+  summary: {
+    cases: number;
+    intent_correct: number;
+    intent_accuracy: number | null;
+    macro_f1: number | null;
+    fully_passed: number;
+    case_pass_rate: number | null;
+    annotated_slot_fields: number;
+    slot_precision: number | null;
+    slot_recall: number | null;
+    slot_f1: number | null;
+    groups: Record<string, { cases: number; intent_accuracy: number | null; case_pass_rate: number | null }>;
+    per_intent: Record<string, EvaluationMetric>;
+    confusions: Array<{ expected: string; actual: string; count: number }>;
+  };
+  warnings: string[];
+  cases: EvaluationCaseResult[];
+  report_markdown: string;
+}
+
+export type UsabilityOutcome = "independent" | "assisted" | "failed";
+export type UsabilityModality = "voice" | "touch" | "mixed";
+
+export interface UsabilityRecord {
+  participant_id: string;
+  age_band: "55-64" | "65-74" | "75+" | "未记录";
+  modality: UsabilityModality;
+  task_id: string;
+  task_label: string;
+  outcome: UsabilityOutcome;
+  duration_seconds: number;
+  error_count: number;
+  prompt_count: number;
+  voice_attempted: boolean;
+  voice_first_try: boolean | null;
+  parameter_check_required: boolean;
+  parameter_repeated_correctly: boolean | null;
+  unauthorized_external_action: boolean;
+  ease_score: number | null;
+  consent: boolean;
+}
+
+export interface UsabilityGroupMetric {
+  attempts: number;
+  independent: number;
+  assisted: number;
+  failed: number;
+  independent_completion_rate: number | null;
+  total_completion_rate: number | null;
+  median_duration_seconds: number | null;
+  mean_errors: number | null;
+  mean_prompts: number | null;
+}
+
+export interface UsabilityResult {
+  schema_version: number;
+  generated_at: string;
+  study: { name: string; stored: boolean; participants: number; records: number };
+  summary: UsabilityGroupMetric & {
+    participants: number;
+    voice_attempts: number;
+    voice_first_try_rate: number | null;
+    parameter_checks: number;
+    parameter_repeat_accuracy: number | null;
+    unauthorized_external_actions: number;
+    ease_responses: number;
+    mean_ease_score: number | null;
+  };
+  tasks: Record<string, UsabilityGroupMetric & { label: string }>;
+  modalities: Record<string, UsabilityGroupMetric & { participants: number }>;
+  warnings: string[];
+  report_markdown: string;
+}
+
 export interface Message {
   id: string;
   role: "user" | "assistant";

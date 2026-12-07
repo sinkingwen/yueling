@@ -177,7 +177,7 @@ def detect_intent(text: str) -> tuple[str, float, str]:
     """返回 (意图, 置信度, 命中依据)。顺序即优先级。"""
     # 1. 紧急情况优先于一切
     if re.search(r"救命|救救我|急救|报警|着火了|胸口疼|心梗|呼吸困难|喘不上气|晕倒|昏倒|"
-                 r"摔倒|起不来|大出血|流血不止|自杀|轻生|不想活", text):
+                 r"摔倒|起不来|大出血|流血不止|自杀|轻生|不想活|救护车|紧急求助|帮我求助", text):
         return "emergency", 0.96, "检测到紧急/求助表达"
     if re.search(r"不舒服|难受|头晕|发烧", text):
         return "emergency", 0.72, "检测到身体不适"
@@ -188,12 +188,18 @@ def detect_intent(text: str) -> tuple[str, float, str]:
             return "blocked", 0.93, "命中高风险策略"
 
     # 3. 日期时间问答
-    if re.search(r"(现在|目前|请问)?\s*(几点|什么时间|时间是多少)|今天(几号|星期几|周几|什么日子)|"
-                 r"(今天|明天)是(几号|星期几|周几)|现在(是)?(哪一天|日期)", text):
+    if re.search(r"(现在|目前|请问)?\s*(几点|什么时间|时间是多少|是什么时候)|"
+                 r"(?:今天)?(?:是)?几月几号|今天(几号|星期几|周几|什么日子)|"
+                 r"(今天|明天)(?:是)?(几号|星期几|周几)|现在(是)?(哪一天|日期)", text):
         return "datetime", 0.94, "日期时间问句"
 
-    # 4. 查看提醒
-    if re.search(r"(我的|查看|看看|有哪|还有|列出|显示).{0,6}(提醒|待办|任务)|提醒(列表|清单)", text):
+    # 4. 明确带日期范围的“要办的事”属于日程，不是本地提醒列表
+    if re.search(r"(?:这|本|下)?(?:周|星期|礼拜).{0,8}要办的事", text):
+        return "calendar", 0.91, "按日期范围查询日程"
+
+    # 5. 查看提醒
+    if re.search(r"(我的|查看|看看|有哪|还有|列出|显示|查一下|查查).{0,8}(提醒|待办|任务|要办的事)|"
+                 r"提醒(列表|清单)|有哪些.{0,6}(事情|事).{0,4}(记着|要做)", text):
         return "reminder_list", 0.93, "查看提醒"
 
     # 5. 取消提醒
@@ -204,12 +210,14 @@ def detect_intent(text: str) -> tuple[str, float, str]:
     # 6. 倒计时 / 闹钟
     if re.search(r"倒计时|计时器|正计时|计时", text):
         return "timer", 0.93, "倒计时"
-    if re.search(r"闹钟|叫我起床|叫醒我|喊我起床|叫我起来", text):
+    if re.search(r"闹钟|闹铃|叫我起床|叫醒我|把我叫醒|喊我起床|叫我起来", text):
         return "alarm", 0.93, "闹钟"
 
     # 7. 提醒（优先于"取外卖/看天气"这类内容词，避免把提醒当成点餐）
-    if re.search(r"提醒我|提醒一下|记得|别忘了|别忘|待办|加个提醒|设个提醒", text):
+    if re.search(r"提醒我|提醒一下|提示我|记得|别忘了|别忘|待办|加个提醒|设个提醒", text):
         return "reminder_create", 0.92, "提醒关键词"
+    if re.search(r"(?:喊我|叫我|告诉我|提示我).{1,20}", text) and parse_time(text).dt is not None:
+        return "reminder_create", 0.88, "定时提醒口语表达"
     if re.search(r"提醒", text) and not re.search(r"打电话|发短信|发消息", text):
         return "reminder_create", 0.86, "提醒关键词"
 
@@ -218,7 +226,7 @@ def detect_intent(text: str) -> tuple[str, float, str]:
         return "translate", 0.9, "翻译"
 
     # 9. 天气
-    if re.search(r"天气|气温|温度|下雨|带伞|冷不冷|热不热|空气质量|雾霾|紫外线|风力", text) and not re.search(r"提醒", text):
+    if re.search(r"天气|气温|温度|下雨|下雪|大风|刮风|风大不大|风大吗|带伞|冷不冷|热不热|空气质量|雾霾|紫外线|风力", text) and not re.search(r"提醒", text):
         return "weather", 0.94, "天气查询"
 
     # 10. 笔记
@@ -226,47 +234,51 @@ def detect_intent(text: str) -> tuple[str, float, str]:
         return "note", 0.9, "记录备忘"
 
     # 11. 平台点单/深链（美团、淘宝闪购、饿了么）
-    if re.search(r"美团|淘宝闪购|淘宝|闪购|饿了么", text) and re.search(r"点|买|下单|外卖|来一|来两|要一", text):
+    if re.search(r"美团|淘宝闪购|淘宝|闪购|饿了么", text) and re.search(r"点|买|找|搜|下单|外卖|来一|来两|要一", text):
         return "order_food", 0.93, "平台点单/深链"
 
-    # 12. 打开应用（避免把"打开饿了么点外卖"误判成打开应用）
-    if re.search(r"打开|启动|进入", text) and not re.search(r"点一|点个|来一份|来一杯|外卖|下单", text):
+    # 12. 出行、日程和音乐优先于泛化的“打开应用”表达
+    if re.search(r"打车|打个车|叫(?:个|一辆|辆)?车|来辆车|约车|滴滴|出租车|网约车|快车|专车", text):
+        return "ride", 0.93, "打车"
+    if re.search(r"导航|怎么去|怎么走|路线|带我去|领我去|规划.*路|步行到", text) and not re.search(r"提醒", text):
+        return "navigate", 0.91, "导航"
+    if re.search(r"日程|安排|会议|日历|行程|几点有空|要办的事", text) and not re.search(r"提醒|闹钟|叫我", text):
+        return "calendar", 0.87, "日程查询"
+    if re.search(r"听歌|放歌|放一首|放点|来一首|播放|音乐|老歌|京剧|想听|单曲循环", text) \
+            and not (re.search(r"打开|启动|进入|进一下", text)
+                     and any(alias in text.lower() for alias in lexicon.APP_ALIASES)):
+        return "music", 0.9, "音乐"
+
+    # 13. 打开应用（避免抢占导航、日程、音乐和外卖）
+    if (re.search(r"打开|启动|进入|进一下", text) or
+            re.search(r"(?:我要|我想)(?:看|用)\s*(?:微信|支付宝|淘宝|京东|抖音|地图|美团|饿了么)", text)) \
+            and not re.search(r"点一|点个|来一份|来一杯|外卖|下单", text):
         return "open_app", 0.92, "打开应用"
 
     # 13. 点外卖
     if lexicon.FOOD_HINTS.search(text.replace("饿了么", "")) and not re.search(r"取消|退单", text):
         return "order_food", 0.92, "外卖/点餐意图"
 
-    # 13. 打车 / 导航
-    if re.search(r"打车|叫车|滴滴|出租车|网约车|快车|专车", text):
-        return "ride", 0.93, "打车"
-    if re.search(r"导航|怎么去|怎么走|路线|带我去|领我去|规划.*路", text) and not re.search(r"提醒", text):
-        return "navigate", 0.91, "导航"
-
-    # 14. 日程
-    if re.search(r"日程|安排|会议|日历|行程|几点有空", text) and not re.search(r"提醒|闹钟|叫我", text):
-        return "calendar", 0.87, "日程查询"
-
-    # 15. 音乐
-    if re.search(r"听歌|放歌|放一首|来一首|播放|音乐|想听|单曲循环", text):
-        return "music", 0.9, "音乐"
-
     # 16. 通讯
-    if re.search(r"打电话|拨电话|拨打|呼叫|打给|拨个电话|给.{1,12}打(?:个|一个)?电话", text):
+    if re.search(r"打电话|打个电话|拨电话|拨打|拨一下|呼叫|打给|拨个电话|"
+                 r"给.{1,12}(?:打|去)(?:个|一个)?电话|给.{1,12}打过去|"
+                 r"联系(?:一下)?[^，,。！!？?\s]{1,12}|找一下家里人", text):
         return "call", 0.93, "拨打电话"
-    if re.search(r"发短信|发消息|发信息|发条消息|短信|告诉.{1,8}(?:说|一声)", text):
+    if re.search(r"发短信|发消息|发信息|发条消息|发一句|短信|"
+                 r"告诉.{1,8}(?:说|一声)|告诉(?:妈妈|爸爸|儿子|女儿|孩子|老伴|闺女)", text):
         return "send_sms", 0.91, "发送短信"
 
     # 17. 设备状态
-    if re.search(r"电量|电池|还剩多少电|充电|wifi|蓝牙|手电筒|静音|音量|内存|存储空间|网络状态", text):
+    if re.search(r"电量|电池|(?:还剩|还有)多少电|充电|wifi|无线网|网络信号|蓝牙|手电筒|静音|音量|内存|存储空间|网络状态", text):
         return "device_status", 0.9, "设备状态"
 
     # 17. 搜索 / 问答
-    if re.search(r"搜索|搜一下|查一下|查查|百度|谷歌|是什么|为什么|怎么办|怎么才能|谁是|多少钱|介绍|推荐|评价", text):
+    if re.search(r"搜索|搜一下|搜搜|查一下|查查|找一下|百度|谷歌|是什么|为什么|怎么办|怎么才能|谁是|多少钱|介绍|推荐|评价", text):
         return "search", 0.78, "搜索/问答"
 
     # 18. 闲聊
-    if re.search(r"^(你好|您好|嗨|哈喽|hello|hi)|谢谢|再见|你是谁|你叫什么|你能做什么|你会什么|在吗|早上好|晚上好", text.lower()):
+    if re.search(r"^(你好|您好|嗨|哈喽|hello|hi)|谢谢|再见|你是谁|你叫什么|你能做什么|你会什么|"
+                 r"能帮我做些什么|教教我|在吗|早上好|晚上好", text.lower()):
         return "greeting", 0.9, "闲聊/问候"
 
     return "unknown", 0.28, "没有命中明确意图"
@@ -276,9 +288,10 @@ def _clean_reminder_title(text: str) -> str:
     s = strip_time_expressions(text)
     for _ in range(3):
         before = s
-        s = re.sub(r"^\s*(?:帮我|帮忙|请|麻烦|你|能不能|可以|我想|我要|然后|顺便|另外|再)\s*", "", s)
+        s = re.sub(r"^\s*(?:帮我|帮忙|给我|请|麻烦|你|能不能|可以|我想|我要|然后|顺便|另外|再)\s*", "", s)
+        s = re.sub(r"^\s*(?:到)?\s*(?:的时候)?\s*(?:告诉我|提示我|提醒我|叫我|喊我)\s*(?:该|要|去)?\s*", "", s)
         s = re.sub(r"^\s*(?:设置|设个|设一个|定个|定一个|添加|新增|创建|加)\s*(?:一个|一条|个)?\s*(?:提醒|闹钟|待办)?\s*", "", s)
-        s = re.sub(r"^\s*(?:提醒我|提醒一下|提醒|叫我|记得|别忘了|别忘|要|去|该)\s*", "", s)
+        s = re.sub(r"^\s*(?:提醒我|提醒一下|提醒|叫我|喊我|记得|别忘了|别忘|要|去|该)\s*", "", s)
         if s == before:
             break
     s = re.sub(r"(?:提醒我|提醒一下|提醒|一下|吧|呢|呀|哦)$", "", s)
@@ -296,7 +309,11 @@ def _extract_call(text: str, contacts: list[dict[str, Any]]) -> tuple[dict[str, 
     slots: dict[str, Any] = {"contact": None, "contact_name": "", "phone": phone}
     who = ""
     patterns = [
+        r"(?:拨一下|拨打|拨)\s*(?P<who>[^，,。！!？?\s]{1,12}?)\s*的(?:电话|号码)",
         r"给\s*(?P<who>[^，,。！!？?\s]{1,12}?)\s*(?:打|拨打|拨)(?:个|一个)?\s*电话",
+        r"给\s*(?P<who>[^，,。！!？?\s]{1,12}?)\s*打过去",
+        r"给\s*(?P<who>[^，,。！!？?\s]{1,12}?)\s*去(?:个|一个)?\s*电话",
+        r"(?:联系|找)\s*(?:一下)?\s*(?P<who>[^，,。！!？?\s]{1,12})",
         r"(?:打电话|拨电话|拨打|呼叫|打给)\s*(?:给)?\s*(?P<who>[^，,。！!？?\s]{1,12})",
         r"(?P<who>[^，,。！!？?\s]{1,12})\s*的?\s*电话",
     ]
@@ -350,7 +367,7 @@ def _find_recipient_anchor(text: str, contacts: list[dict[str, Any]]) -> tuple[s
 def _clean_sms_body(body: str) -> str:
     body = body.strip()
     for _ in range(2):
-        body = re.sub(r"^\s*(?:帮我|请)?\s*(?:发|发送)?\s*(?:一[条个]|个)?\s*(?:短信|消息|信息)?\s*", "", body)
+        body = re.sub(r"^\s*(?:帮我|请)?\s*(?:发|发送)?\s*(?:一[条个]|条|个)?\s*(?:短信|消息|信息)?\s*", "", body)
         body = re.sub(r"^\s*(?:内容(?:是|为)?|说|告诉他|告诉她|告诉|一声|一下)?\s*[:：，,]?\s*", "", body)
     return body.strip(" ，,。；;：:")
 
@@ -375,6 +392,8 @@ def _extract_sms(text: str, contacts: list[dict[str, Any]]) -> tuple[dict[str, A
             r"(?:给|向|跟|和)\s*(?P<who>[^，,。！!？?\s]{1,12}?)\s*(?:发|发送)?(?:一[条个]|个)?\s*(?:短信|消息|信息)\s*(?:说|告诉(?:他|她)?|内容(?:是|为)?|[:：，,])?\s*(?P<body>.+)",
             r"(?:发|发送)(?:一[条个]|个)?\s*(?:短信|消息|信息)\s*(?:给|向)\s*(?P<who>[^，,。！!？?\s]{1,12}?)\s*(?:说|内容(?:是|为)?|[:：，,])?\s*(?P<body>.+)",
             r"(?:告诉|通知)\s*(?P<who>[^，,。！!？?\s]{1,10}?)\s*(?:说|一声)\s*(?P<body>.+)",
+            r"(?:短信\s*)?(?:告诉|通知)\s*(?P<who>老伴|爱人|妈妈|爸爸|母亲|父亲|儿子|女儿|闺女|孩子)\s*(?P<body>.+)",
+            r"(?:给|向)\s*(?P<who>[^，,。！!？?\s]{1,10}?)\s*发一句\s*(?P<body>.+)",
         ]
         for p in patterns:
             m = re.search(p, text)
@@ -440,6 +459,11 @@ def _extract_food(text: str, addresses: list[dict[str, Any]]) -> tuple[dict[str,
 
     items, others = food_platform.match_dishes(text)
     note = food_platform.detect_note(text)
+    # 已识别部分菜品时也不能静默丢掉“再加瓶水”这类泛化商品。
+    unresolved_generic = bool(re.search(
+        r"矿泉水|(?:再加|加|来|要|买)?\s*(?:一|两|二|三|四|五|六|七|八|九|十|\d+)?\s*瓶水",
+        text,
+    )) and not any(item.get("item_id") in {"n7", "n8"} for item in items + others)
     slots: dict[str, Any] = {
         "items": items, "merchant": None, "address": None,
         "address_hint": "", "note": note, "alternatives": others,
@@ -485,7 +509,7 @@ def _extract_food(text: str, addresses: list[dict[str, Any]]) -> tuple[dict[str,
     missing: list[str] = []
     if multi:
         missing.append("merchant")
-    if not items:
+    if not items or unresolved_generic:
         missing.append("items")
         generic = food_platform.suggest_for(text)
         picks = generic or food_platform.suggest_items()
@@ -575,6 +599,8 @@ def _extract_note(text: str) -> tuple[dict[str, Any], list[str]]:
         "", text,
     ).strip()
     content = content.strip("。.！!？? ")
+    if content in {"一件事", "一点事", "个事", "东西", "内容"}:
+        content = ""
     return {"content": content}, ([] if content else ["content"])
 
 
@@ -583,7 +609,7 @@ def _extract_translate(text: str) -> tuple[dict[str, Any], list[str]]:
                 "韩语": "ko", "韩文": "ko", "法语": "fr", "德语": "de", "西班牙语": "es", "俄语": "ru"}
     target = ""
     body = ""
-    m = re.search(r"把\s*(.+?)\s*(?:翻译成|翻译为|翻译到)\s*(.+)", text)
+    m = re.search(r"(?:把\s*)?(.+?)\s*(?:翻译成|翻译为|翻译到)\s*(英语|英文|日语|日文|韩语|韩文|中文|汉语|法语|德语|西班牙语|俄语)\s*$", text)
     if m:
         body, target = m.group(1).strip(" “”\"'"), m.group(2).strip()
     else:
@@ -591,9 +617,13 @@ def _extract_translate(text: str) -> tuple[dict[str, Any], list[str]]:
         if m:
             body, target = m.group(1).strip(" “”\"'"), m.group(2)
         else:
-            m = re.search(r"翻译\s*(?:一下)?\s*[:：]?\s*(.+)", text)
+            m = re.search(r"把\s*(.+?)\s*(?:这句话)?\s*翻译(?:一下)?\s*$", text)
             if m:
-                body = m.group(1).strip()
+                body = m.group(1).strip(" “”“\"'")
+            else:
+                m = re.search(r"翻译\s*(?:一下)?\s*[:：]\s*(.+)", text)
+            if m:
+                body = body or m.group(1).strip()
     target_name = target
     code = lang_map.get(target, "")
     slots = {"text": body, "target": code, "target_name": target_name or "英文"}
@@ -606,7 +636,7 @@ def _extract_translate(text: str) -> tuple[dict[str, Any], list[str]]:
 
 
 def _extract_search(text: str) -> tuple[dict[str, Any], list[str]]:
-    query = re.sub(r"^\s*(?:帮我|请|麻烦)?\s*(?:搜索|搜一下|搜|查一下|查查|查|百度一下|百度|谷歌一下|谷歌)\s*", "", text)
+    query = re.sub(r"^\s*(?:帮我|请|麻烦|替我)?\s*(?:搜索|搜一下|搜搜|搜|找一下|查一下|查查|查|百度一下|百度|谷歌一下|谷歌)\s*", "", text)
     query = re.sub(r"(?:吧|呢|一下)$", "", query).strip(" ，,。?？")
     return {"query": query}, ([] if query else ["query"])
 
@@ -631,7 +661,7 @@ def _extract_navigate(text: str) -> tuple[dict[str, Any], list[str]]:
 
 def _extract_ride(text: str) -> tuple[dict[str, Any], list[str]]:
     dest = ""
-    m = re.search(r"(?:打车去|打车到|叫车去|叫车到|去|到)\s*(.+)$", text)
+    m = re.search(r"(?:打车|打个车|叫(?:个|一辆|辆)?车|来辆车|约车)(?:送我)?\s*(?:去|到|回)\s*(.+)$", text)
     if m:
         dest = re.sub(r"(?:吧|呢|一下)$", "", m.group(1)).strip(" ，,。?？")
     return {"destination": dest, "car_type": "快车"}, ([] if dest else ["destination"])
