@@ -1,7 +1,6 @@
 # API 文档
 
-Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。  
-交互式文档：`/docs`（Swagger UI）。
+本地启动后，可以在 `http://127.0.0.1:8000/docs`（Swagger UI）里直接试接口。业务接口都以 `/api` 开头。
 
 ## 1. 通用约定
 
@@ -14,7 +13,7 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
 { "detail": "错误说明" }
 ```
 
-- 当前为单用户演示，没有鉴权。生产环境需加 Bearer Token / 会话鉴权。
+- 当前是单用户演示。设置 `DEMO_PASSWORD` 后，除 `/api/health` 外需通过 HTTP Basic Auth。设置 `LINGXI_ADMIN_TOKEN` 后，演示管理接口还需 `X-Admin-Token`。两者不提供独立账号或用户数据隔离。
 
 ## 2. 健康与元信息
 
@@ -31,7 +30,8 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
     "mode": "fallback",
     "model": "deepseek-chat",
     "base_url": "https://api.deepseek.com",
-    "active": false
+    "active": false,
+    "capabilities": []
   },
   "web": true,
   "stats": { "contacts": 5, "addresses": 3, "reminders": 0, "orders": 0 },
@@ -201,6 +201,35 @@ Base URL：`http://127.0.0.1:8000`，所有业务接口以 `/api` 开头。
 `action`：`confirm` | `cancel`。只能作用于当前 `pending.stage == "confirm"` 的任务；否则返回提示。
 
 确认后返回 `kind=result`，`cards` 为 `order` / `device_action` 等。
+
+### POST `/api/companion/chat`
+
+陪伴和生活助手各自处理对话。这里不接收 `session_id`，也不会拨号、发短信或设提醒。请求示例：
+
+```json
+{
+  "role": "friend",
+  "text": "我喜欢听评书",
+  "cloud": false
+}
+```
+
+`role` 为 `friend`（老友）、`storyteller`（故事员）或 `daily`（生活伙伴）。`text` 最多 500 个字符，不能全是空白。可选字段：`history` 最多六条 `{ "role": "user" | "assistant", "content": "…" }`，`topic` 为 `pingshu`、`opera`、`gardening` 或 `walking`，`story_step` 为 0–4，故事员用上次返回值续听。
+
+```json
+{
+  "reply": "原来您喜欢评书。如果您愿意，我可以下次还和您聊这个。",
+  "source": "local",
+  "suggestions": [],
+  "preference_offer": "pingshu",
+  "story_step": 0,
+  "handoff": false
+}
+```
+
+返回 `preference_offer` 时，网页会问用户要不要记住；点同意后才保存在浏览器。返回 `handoff: true` 时，网页提示用户回生活助手，不会替用户提交任务。
+
+老友和生活伙伴在 `cloud: true`、模型服务可用且内置规则没有处理这句话时，才会用模型。模型回复标为 `source: "model"`，最多两句、80 个字符。陪伴对话不写入数据库。
 
 ## 4. 卡片协议
 
